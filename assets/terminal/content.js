@@ -60,6 +60,10 @@ export const pages = {
 
   presentations: `${heading('Presentations')}
     <div class="terminal-entry">
+      <p><span class="terminal-tag">SC'26</span>${link('./presentation/sc26_chisa_slides.pptx', 'Chisa: Dynamic Logical Way Partitioning for Efficient Caching in Sparse Accelerators')}</p>
+      <p class="terminal-dim">SC Conference 2026 · Chicago · 2026-11-19</p>
+    </div>
+    <div class="terminal-entry">
       <p><span class="terminal-tag">Meetup</span>${link('./presentation/vllm_meetup_hangzhou_jiahaolu.pptx', 'Mooncake x llm-d: Building High-Performance Inference Clusters in the Era of Agentic AI')}</p>
       <p class="terminal-dim">vLLM Meetup · Hangzhou · 2026-05-23</p>
     </div>
