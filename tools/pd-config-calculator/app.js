@@ -250,9 +250,16 @@
     const transfer = p.transferMs === null ? '—' : p.transferMs.toFixed(1) + ' ms';
     const prefill = p.prefillMs === null ? '—' : p.prefillMs.toFixed(1) + ' ms';
     const transferRatio = p.transferRatio === null ? '—' : (p.transferRatio * 100).toFixed(1) + '%';
+    const instanceRatio = p.pInstances === null || p.dInstances === null
+      ? '—'
+      : 'P ' + p.pInstances + ' : D ' + p.dInstances + '（' + p.pInstancesRatio + '）';
 
     $('pdResult').innerHTML =
-      '<div class="ratio-line"><span class="metric-label">P : D 需求占比（按 token 吞吐）</span><strong>' + esc(ratio) + '</strong></div>' +
+      '<div class="ratio-line"><span class="metric-label">P : D 连续需求（未含冗余/取整）</span><strong>' + esc(ratio) + '</strong>' +
+        (p.usingExampleThroughput ? ' <span class="badge badge-bad">示例吞吐</span>' : '') + '</div>' +
+      '<p class="hint">计算链路：<code>I / C_P</code> = ' + esc(formatNum(p.pRatioPart, 3)) +
+        '，<code>O / C_D</code> = ' + esc(formatNum(p.dRatioPart, 3)) +
+        ' → 连续 P:D = ' + esc(ratio) + '。含冗余并逐角色取整后：' + esc(instanceRatio) + '。</p>' +
       '<p class="hint">C_P 是 P 实例的 input tokens/s，C_D 是 D 实例的 output tokens/s；两者必须来自同一种 TP/PP 配置、目标并发和 SLO 下的实测。' +
       (ready ? '' : ' 当前缺少模型参数量，P:D 配比仍可算，但显存结论不可信。') + '</p>' +
       allocation +
@@ -264,7 +271,8 @@
         '<div class="metric"><span class="metric-label">KV transfer / prefill</span><strong>' + esc(transferRatio) + '</strong></div>' +
       '</div>' +
       '<p class="hint">余量按需求 × (1 + 额外余量%) 计算；实例数和节点数向上取整。P/D 节点按角色分别计算、未假设混部；若混部可减少节点但会增加故障域耦合。' +
-      '这里假设 P/D 使用同一实例并行配置（例如 MooncakeConnector 当前常见约束）；若 P/D 异构，需要分别计算并使用各自实测吞吐。</p>';
+      '连续 P:D 需求、取整后实例数和节点数不是同一个量，取整/冗余会放大差异。' +
+      '这里假设 P/D 使用同一实例并行配置（例如 MooncakeConnector 当前常见约束）；若 P/D 异构（大模型常见），需要分别计算 P/D 并行配置并使用各自实测吞吐，当前拓扑图也不能代表异构布局。</p>';
   }
 
   function renderLittle(little, ready) {
@@ -293,6 +301,8 @@
   function topologySvg(net, selected, pd) {
     const pNodes = pd && pd.pNodes ? pd.pNodes : 1;
     const dNodes = pd && pd.dNodes ? pd.dNodes : 1;
+    const pInstances = pd && pd.pInstances !== null && pd.pInstances !== undefined ? pd.pInstances : '—';
+    const dInstances = pd && pd.dInstances !== null && pd.dInstances !== undefined ? pd.dInstances : '—';
     const sharedText = net.sharedNic ? 'PD + Store share NICs' : 'PD / Store NICs isolated';
     const storeNics = net.storeNicsPerNode;
     const storeLine = net.sharedNic
@@ -302,14 +312,14 @@
     return '<svg class="topology-svg" viewBox="0 0 1000 300" role="img" aria-label="Prefill 与 Decode 节点经 RDMA fabric 连接，Mooncake Store 使用单独或共享 NIC">' +
       '<defs><marker id="topoArrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#8f8270"></path></marker></defs>' +
       '<rect class="topo-node topo-node-pd" x="25" y="25" width="260" height="160" rx="16"></rect>' +
-      '<text class="topo-title" x="45" y="52">Prefill nodes ×' + pNodes + '</text>' +
+      '<text class="topo-title" x="45" y="52">Prefill: ' + pInstances + ' inst / ' + pNodes + ' nodes</text>' +
       '<text class="topo-text" x="45" y="78">GPU ×' + selected.gpusPerInstance + ' · TP' + selected.tp + ' × PP' + selected.pp + '</text>' +
       '<text class="topo-text" x="45" y="101">PD NIC ×' + net.pdDedicatedNics + ' · Store NIC ×' + storeNics + '</text>' +
       '<text class="topo-text" x="45" y="124">NUMA ' + net.numaDomains + ' × ' + net.gpusPerNuma + ' GPU · ' + net.nicsPerNuma + ' NIC/domain</text>' +
       '<text class="topo-text" x="45" y="147">' + (net.numaSpans ? 'NUMA penalty applied' : 'Single NUMA domain') + '</text>' +
       '<text class="topo-small" x="45" y="170">' + sharedText + '</text>' +
       '<rect class="topo-node topo-node-pd" x="715" y="25" width="260" height="160" rx="16"></rect>' +
-      '<text class="topo-title" x="735" y="52">Decode nodes ×' + dNodes + '</text>' +
+      '<text class="topo-title" x="735" y="52">Decode: ' + dInstances + ' inst / ' + dNodes + ' nodes</text>' +
       '<text class="topo-text" x="735" y="78">GPU ×' + selected.gpusPerInstance + ' · TP' + selected.tp + ' × PP' + selected.pp + '</text>' +
       '<text class="topo-text" x="735" y="101">PD NIC ×' + net.pdDedicatedNics + ' · Store NIC ×' + storeNics + '</text>' +
       '<text class="topo-text" x="735" y="124">NUMA ' + net.numaDomains + ' × ' + net.gpusPerNuma + ' GPU · ' + net.nicsPerNuma + ' NIC/domain</text>' +
@@ -340,9 +350,16 @@
       '<span class="badge badge-neutral">Store NIC ' + net.storeNicsPerNode + '</span>' +
       (net.numaSpans ? '<span class="badge badge-bad">跨 NUMA</span>' : '<span class="badge badge-fit">实例在单个 NUMA 域内</span>') +
       (net.nvlSpan ? '<span class="badge badge-bad">TP 跨 NVLink 域</span>' : '<span class="badge badge-neutral">TP 在 NVLink 域内</span>');
+    const pdBadges = pd
+      ? (pd.pInstances !== null && pd.dInstances !== null
+          ? '<span class="badge badge-neutral">P 实例 ×' + pd.pInstances + ' / D 实例 ×' + pd.dInstances + '</span>'
+          : '') +
+        (pd.usingExampleThroughput ? '<span class="badge badge-bad">P/D 仍用示例吞吐</span>' : '') +
+        '<span class="badge badge-neutral">拓扑假设：P/D 同构 TP×PP</span>'
+      : '';
     const utilText = formatPct(net.pdTrafficUtilization) + ' / ' + formatPct(net.storeTrafficUtilization);
     $('networkResult').innerHTML =
-      '<div class="inline-badges">' + sharedBadge + topologyBadges + '</div>' +
+      '<div class="inline-badges">' + sharedBadge + topologyBadges + pdBadges + '</div>' +
       '<div class="metric-grid four">' +
         '<div class="metric"><span class="metric-label">单 NIC 有效带宽</span><strong>' + net.nicGBps.toFixed(1) + ' GB/s</strong></div>' +
         '<div class="metric"><span class="metric-label">单节点 NIC 总带宽</span><strong>' + net.totalNodeBandwidthGBps.toFixed(1) + ' GB/s</strong></div>' +
@@ -356,6 +373,8 @@
       '<p class="hint">' +
         'PD 流量 / P 节点：' + (net.pdTrafficPerPNodeGBps === null ? '—' : net.pdTrafficPerPNodeGBps.toFixed(1) + ' GB/s') +
         ' · Store 流量 / 节点：' + net.storeTrafficGBpsPerNode.toFixed(1) + ' GB/s。' +
+        '拓扑节点数按上方取整后的 P/D 实例数生成；连续需求比 ≠ 节点比是冗余/向上取整造成的。' +
+        '当前拓扑假设 P/D 使用同一 TP×PP 与同一节点配置；Kimi K3 等大模型实际常是 P/D 异构（例如 prefill TP8/DCP8，decode TP16 或 DP8×(TP4+DCP4)），应分别设置并用实测拓扑核对。' +
         (net.sharedNic
           ? '当前共享 NIC，PD 带宽按“总带宽 − Store 流量”保守估计；独立 NIC 可切断带宽竞争。'
           : '当前 PD / Store 使用独立 NIC，Store 流量不扣减 PD 的专用带宽；仍需关注上层 fabric 竞争和软件 Transfer Engine 隔离。') +

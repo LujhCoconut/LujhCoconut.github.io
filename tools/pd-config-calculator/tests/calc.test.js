@@ -111,16 +111,34 @@ function approx(actual, expected, eps, message) {
   assert.strictEqual(pd.canRatio, true);
   approx(pd.pNeeded, 1, 1e-9, 'P instances');
   approx(pd.dNeeded, 2.5, 1e-9, 'D instances');
+  approx(pd.pRatioPart, 0.1, 1e-9, 'P unit demand');
+  approx(pd.dRatioPart, 0.25, 1e-9, 'D unit demand');
+  assert.strictEqual(pd.usingExampleThroughput, true);
+  assert.ok(pd.warnings.some(function (w) { return w.indexOf('示例占位值') !== -1; }));
   approx(pd.pProvisioned, 1.2, 1e-9, 'P instances with 20% headroom');
   approx(pd.dProvisioned, 3, 1e-9, 'D instances with 20% headroom');
   approx(pd.pInstances, 2, 1e-9);
   approx(pd.dInstances, 3, 1e-9);
+  assert.strictEqual(pd.pInstancesRatio, '40.0% : 60.0%');
   approx(pd.totalGpus, 2 * 8 + 3 * 8, 1e-9);
   assert.strictEqual(pd.pNodes, 2);
   assert.strictEqual(pd.dNodes, 3);
   assert.strictEqual(pd.totalNodes, 5);
   approx(pd.transferMs, 13.1072, 1e-3, '2k-token KV transfer at 50 GB/s');
   assert.ok(pd.warnings.length >= 0);
+}
+
+{
+  const hw = {
+    gpuMemGB: 141, gpusPerNode: 8, nodes: 10,
+    utilization: 0.9, overheadGB: 4, maxTp: 8, maxPp: 1, maxNumSeqs: 0
+  };
+  const pd = calc.computePD(model('llama31_70b'), hw, {
+    inputTokens: 2000, outputTokens: 500, requestRate: 10,
+    prefillThroughput: 2000 / ((7 / 3) * (500 / 2000)), decodeThroughput: 2000,
+    headroomPct: 20, networkBandwidthGBps: 50
+  }, { tp: 8, pp: 1 });
+  assert.ok(pd.ratio.indexOf('70.0% : 30.0%') === 0, 'I/O=4 and C_P/C_D≈1.71 should give 7:3');
 }
 
 {
@@ -253,6 +271,9 @@ function approx(actual, expected, eps, message) {
 // --- new 2026 model presets -------------------------------------------------
 {
   assert.strictEqual(calc.DTYPE_BYTES.fp4, 0.53125);
+  const kimiK3 = model('kimi_k3');
+  assert.strictEqual(calc.kvPerToken(kimiK3).bytes, 27648);
+  assert.strictEqual(calc.kvFixedBytesPerSequence(kimiK3), 449372160);
   const kimi = model('kimi_k31_pro');
   assert.strictEqual(calc.kvPerToken(kimi).bytes, 18912);
   assert.strictEqual(calc.kvFixedBytesPerSequence(kimi), 449372160);

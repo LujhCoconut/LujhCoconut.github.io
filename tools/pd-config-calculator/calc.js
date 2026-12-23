@@ -139,6 +139,27 @@
       kvFixedReplicationFactor: 1,
       note: '混合 KDA/DSA/MLA：69 层 KDA + 24 层 gated DSA/MLA。包含约 449 MB/序列的 KDA 固定状态；KV 默认按 FP8 packed MLA + FP8 indexer 估算，权重为 MXFP4 近似。TP>1 时 MLA/indexer 与 KDA state 的复制口径不同，结果仍是近似。'
     },
+    kimi_k3: {
+      label: 'Kimi-K3 (KDA+MLA)',
+      architecture: 'mla',
+      paramsB: 2800,
+      activeParamsB: 104,
+      layers: 93,
+      heads: 96,
+      kvHeads: 96,
+      headDim: 128,
+      kvLoraRank: 512,
+      qkRopeDim: 64,
+      fullLayers: 24,
+      maxContext: 1048576,
+      weightsDtype: 'fp4',
+      kvDtype: 'bf16',
+      moe: true,
+      // Kimi-K3 uses 69 KDA + 24 gated MLA layers and BF16 KV by default.
+      kvFixedBytes: 449372160,
+      kvFixedReplicationFactor: 1,
+      note: 'Kimi-K3 基座：69 层 KDA + 24 层 gated MLA（没有 DSA indexer）；KV 默认按 BF16，包含约 449 MB/序列的 KDA 固定状态；MXFP4 权重按 0.53 B/参数近似。'
+    },
     glm53: {
       label: 'GLM-5.3 (DSA+MLA)',
       architecture: 'mla',
@@ -538,8 +559,12 @@
     const kv = kvPerToken(m);
     const factor = 1 + w.headroomPct / 100;
     const canRatio = w.prefillThroughput > 0 && w.decodeThroughput > 0;
+    const pRatioPart = canRatio ? w.inputTokens / w.prefillThroughput : null;
+    const dRatioPart = canRatio ? w.outputTokens / w.decodeThroughput : null;
+    const usingExampleThroughput = canRatio &&
+      w.prefillThroughput === 20000 && w.decodeThroughput === 2000;
     const ratio = canRatio
-      ? ratioText(w.inputTokens / w.prefillThroughput, w.outputTokens / w.decodeThroughput)
+      ? ratioText(pRatioPart, dRatioPart)
       : '—';
     const pNeeded = canRatio && w.requestRate > 0 ? w.requestRate * w.inputTokens / w.prefillThroughput : null;
     const dNeeded = canRatio && w.requestRate > 0 ? w.requestRate * w.outputTokens / w.decodeThroughput : null;
@@ -547,6 +572,10 @@
     const dProvisioned = dNeeded === null ? null : dNeeded * factor;
     const pInstances = pProvisioned === null ? null : Math.ceil(pProvisioned);
     const dInstances = dProvisioned === null ? null : Math.ceil(dProvisioned);
+    const pInstancesRatio = pInstances !== null && dInstances !== null &&
+      pInstances + dInstances > 0
+      ? ratioText(pInstances, dInstances)
+      : '—';
     const pGpus = pInstances === null ? null : pInstances * sel.gpusPerInstance;
     const dGpus = dInstances === null ? null : dInstances * sel.gpusPerInstance;
     const totalGpus = pGpus === null ? null : pGpus + dGpus;
@@ -567,6 +596,10 @@
     if (!canRatio) {
       warnings.push('填写 P/D 单实例实测吞吐（tokens/s）后才能计算 P:D 配比；本工具不会猜吞吐。');
     }
+    if (usingExampleThroughput) {
+      warnings.push('当前 C_P=20000、C_D=2000 仍是示例占位值；P:D=' + ratio +
+        ' 是这对值的直接结果，不是模型默认配比。Kimi K3 等大模型请填入目标并发/SLO 下的实测吞吐。');
+    }
     if (pNeeded === null && w.requestRate <= 0 && canRatio) {
       warnings.push('填写平均请求速率后，才会给出实例数和节点数。');
     }
@@ -580,6 +613,10 @@
     return {
       selected: sel,
       ratio: ratio,
+      pRatioPart: pRatioPart,
+      dRatioPart: dRatioPart,
+      pInstancesRatio: pInstancesRatio,
+      usingExampleThroughput: usingExampleThroughput,
       canRatio: canRatio,
       pNeeded: pNeeded,
       dNeeded: dNeeded,

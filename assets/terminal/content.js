@@ -77,7 +77,7 @@ export const pages = {
     <p>Small, self-contained tools for architecture, systems, and LLM serving capacity planning.</p>
     <div class="terminal-entry">
       <p><span class="terminal-tag">LLM Serving</span><strong>${link('./tools/pd-config-calculator/', 'PD / KV Cache Calculator')}</strong></p>
-      <p class="terminal-dim">KV Cache size, TP/PP feasibility, P:D ratio, Little's Law, NIC/NUMA topology and Store placement. Includes 2026 presets: Kimi-K3.1-Pro, GLM-5.3/5.4, DeepSeek-V4.1-Flash. Runs fully in the browser.</p>
+      <p class="terminal-dim">KV Cache size, TP/PP feasibility, P:D ratio, Little's Law, NIC/NUMA topology and Store placement. Includes 2026 presets: Kimi-K3/K3.1-Pro, GLM-5.3/5.4, DeepSeek-V4.1-Flash. Runs fully in the browser.</p>
     </div>
     <h2 class="terminal-section">## Fundamental Tools</h2>
     <ul class="terminal-list links">

@@ -42,6 +42,7 @@
 
 | 预设 | 总参数 | KV 口径 | 说明 |
 | --- | --- | --- | --- |
+| Kimi-K3 | 2.8T，104B 激活 | 24 层 gated MLA + 69 层 KDA 固定状态 | 没有 DSA indexer；BF16 KV；MXFP4 权重近似 |
 | Kimi-K3.1-Pro | 2.8T，104B 激活 | 24 层 gated DSA/MLA + FP8 indexer + 69 层 KDA 固定状态 | KDA state 约 449 MB/序列；按 MXFP4 权重近似 |
 | GLM-5.3 | 753B，约 40B 激活 | 78 层 MLA + 21 层独立 DSA indexer | 57 层共享 indexer 不重复分配；权重按 FP8 |
 | GLM-5.4 | 约 750B，API-only | GLM-5.3 基座 + 28 层循环第二遍的 128-token 局部窗口 | **官方未开放权重/config，预设为近似** |
@@ -153,7 +154,13 @@ P : D = (I / C_P) : (O / C_D)
 
 工具会乘以 `1 + 额外冗余%`，然后把连续需求向上取整成实例数，按角色分别换成节点数（P 节点 + D 节点，不假设混部）。
 
+默认示例（I=2000、O=500、C_P=20000、C_D=2000）中，`I/C_P = 0.100`、`O/C_D = 0.250`，所以连续 `P:D = 28.6% : 71.4% ≈ 3:7`。这完全来自这对示例吞吐和 I/O，不是模型默认配比。若你实际部署得到 P:D=7:3，说明你的 `C_P/C_D`、I/O 或 P/D 并行配置不同；在 I/O=4:1 时，7:3 需要 `C_P/C_D ≈ 1.71`，而不是示例的 10。
+
+连续需求比、含冗余取整后的实例数和节点数是三个不同的量：例如默认场景连续需求约 3:7，但 P 实例需求 1.2 取整为 2、D 为 3，实例/节点比会变成 2:3。拓扑卡片按取整后的 P/D 实例数生成，并在图上标注了这一假设。
+
 **工具不会自动猜测 C_P/C_D**，因为这两个值随 TP/PP、batch、prefix 命中率、vLLM 版本、GPU 和网络变化；必须用目标配置压测。若 P、D 使用不同 TP/PP，需要分别测吞吐、分别计算资源；当前版本默认 P/D 使用相同 TP×PP。
+
+大模型实际部署常见 P/D 异构布局。例如 vLLM 的 Kimi K3.1 Pro 方案里 prefill 使用 TP8+DCP8，decode 使用 TP16+DCP16 或 DP8×(TP4+DCP4)；此时 P:D 的实例比、节点比和 GPU 比不能用本页的单实例配置直接类比。本工具的 P/D 配比公式仍然成立，但要先把 P、D 各自的实测 `C_P`/`C_D` 和并行资源配置分别填对；当前页面尚未支持 P/D 两套并行配置的独立输入。
 
 ### KV transfer
 
@@ -245,4 +252,5 @@ node tests/calc.test.js
 - KV cache 口径参考 [KVCache.AI KV Cache Size Calculator](https://kvcache.ai/tools/kv-cache-size-calculator/)；
 - 2026 模型目录、Kimi KDA/DSA/MLA、DeepSeek V4.1 shared KV/FP4 和 GLM-5.4 loop window 的公开实现参考 [KVCache.AI model catalog](https://github.com/kvcache-ai/kvcache-blog/blob/main/data/kv_cache_calculator/models.yaml) 与 [Kimi K3 day-0 支持说明](https://kvcache.ai/blog/kimi-k3-day0-support/)；
 - 网络隔离、local-first KV Store 分配和故障半径思路参考了公开的 Mooncake / HiCache 生产实践讨论；
+- P/D 异构布局示例参考了 [vLLM: Optimizing Kimi K3.1 Pro on NVIDIA Vera Rubin](https://vllm-project.github.io/2026/12/10/kimi-k31-pro-vera-rubin.html)；
 - 模型预设值来自公开模型配置/模型卡：[Kimi-K3.1-Pro](https://huggingface.co/moonshotai/Kimi-K3.1-Pro)、[GLM-5.3](https://huggingface.co/zai-org/GLM-5.3)、[DeepSeek-V4.1-Flash-1017](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017)、[GLM-5.4 docs](https://docs.z.ai/guides/llm/glm-5.4)，具体以实际模型版本为准。
