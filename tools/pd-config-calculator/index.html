@@ -1,0 +1,860 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PD / KV Cache Calculator · AutoCalTools</title>
+  <style>
+    :root {
+      --bg: #f4f1ea;
+      --paper: #fffdf8;
+      --ink: #172126;
+      --muted: #66727a;
+      --line: #e4ded2;
+      --accent: #0f766e;
+      --accent-dark: #0b5d57;
+      --amber: #b45309;
+      --good: #047857;
+      --bad: #b42318;
+      --soft: #eef6f4;
+      --shadow: 0 10px 30px rgba(30, 35, 30, .06);
+      --radius: 18px;
+    }
+
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+
+    html { scroll-behavior: smooth; }
+
+    body {
+      margin: 0;
+      color: var(--ink);
+      background:
+        radial-gradient(1200px 500px at 85% -10%, rgba(15, 118, 110, .12), transparent 60%),
+        radial-gradient(700px 400px at 0% 0%, rgba(180, 83, 9, .08), transparent 55%),
+        var(--bg);
+      font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+      font-size: 14px;
+      line-height: 1.55;
+    }
+
+    a { color: var(--accent-dark); }
+    code { font-family: "Cascadia Code", "SFMono-Regular", Consolas, monospace; font-size: .92em; }
+
+    .hero {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 42px 24px 18px;
+    }
+
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      color: var(--accent-dark);
+      font-size: 12px;
+      font-weight: 800;
+      letter-spacing: .12em;
+      text-transform: uppercase;
+    }
+
+    .eyebrow::before {
+      content: "";
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: var(--accent);
+      box-shadow: 0 0 0 5px rgba(15, 118, 110, .12);
+    }
+
+    h1 {
+      margin: 12px 0 10px;
+      font-family: "Iowan Old Style", "Palatino Linotype", Georgia, serif;
+      font-size: clamp(30px, 4.5vw, 52px);
+      line-height: 1.06;
+      letter-spacing: -.03em;
+      font-weight: 700;
+    }
+
+    .lede {
+      max-width: 850px;
+      margin: 0;
+      color: var(--muted);
+      font-size: 15px;
+    }
+
+    .lede strong { color: var(--ink); }
+
+    .tools-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+      margin-top: 18px;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 7px 11px;
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      background: rgba(255, 253, 248, .75);
+      color: var(--muted);
+      font-size: 12px;
+    }
+
+    .layout {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 0 24px 46px;
+      display: grid;
+      gap: 18px;
+    }
+
+    .card {
+      min-width: 0;
+      padding: 22px;
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      background: rgba(255, 253, 248, .9);
+      box-shadow: var(--shadow);
+      backdrop-filter: blur(10px);
+    }
+
+    .card-head {
+      display: flex;
+      align-items: center;
+      gap: 11px;
+      margin-bottom: 16px;
+    }
+
+    .step {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 30px;
+      height: 30px;
+      border-radius: 10px;
+      background: var(--accent);
+      color: #fff;
+      font-size: 12px;
+      font-weight: 800;
+      letter-spacing: .03em;
+      flex: 0 0 auto;
+    }
+
+    .card h2 {
+      margin: 0;
+      font-size: 18px;
+      letter-spacing: -.01em;
+    }
+
+    .card-head .spacer { flex: 1; }
+
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: end;
+      gap: 12px;
+      margin-bottom: 16px;
+      padding-bottom: 16px;
+      border-bottom: 1px dashed var(--line);
+    }
+
+    .field {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      gap: 5px;
+    }
+
+    .field label {
+      color: #3d4a50;
+      font-size: 12px;
+      font-weight: 700;
+    }
+
+    .field .sub {
+      color: var(--muted);
+      font-weight: 500;
+    }
+
+    .field input,
+    .field select {
+      width: 100%;
+      min-height: 38px;
+      padding: 8px 10px;
+      border: 1px solid #d9d1c3;
+      border-radius: 10px;
+      background: #fffefb;
+      color: var(--ink);
+      font: inherit;
+      outline: none;
+      transition: border-color .15s ease, box-shadow .15s ease;
+    }
+
+    .field input:focus,
+    .field select:focus {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px rgba(15, 118, 110, .12);
+    }
+
+    .field input[type="checkbox"] {
+      width: 18px;
+      min-height: 18px;
+      height: 18px;
+      padding: 0;
+      accent-color: var(--accent);
+    }
+
+    .checkbox-field { justify-content: end; }
+    .checkbox-line { display: flex; align-items: center; gap: 8px; min-height: 38px; }
+    .checkbox-line label { font-weight: 600; }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 13px 14px;
+    }
+
+    .grid-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+
+    .file-input {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 38px;
+      padding: 8px 12px;
+      border: 1px dashed #c8bfae;
+      border-radius: 10px;
+      color: var(--accent-dark);
+      background: #fffefb;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: border-color .15s ease, background .15s ease;
+    }
+
+    .file-input:hover {
+      border-color: var(--accent);
+      background: var(--soft);
+    }
+
+    .file-input input { display: none; }
+
+    .btn {
+      appearance: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 38px;
+      padding: 8px 14px;
+      border: 1px solid var(--accent);
+      border-radius: 10px;
+      background: var(--accent);
+      color: #fff;
+      font: inherit;
+      font-weight: 700;
+      cursor: pointer;
+      transition: background .15s ease, transform .15s ease;
+    }
+
+    .btn:hover { background: var(--accent-dark); }
+    .btn:active { transform: translateY(1px); }
+    .btn.ghost { background: transparent; color: var(--accent-dark); }
+    .btn.ghost:hover { background: var(--soft); }
+
+    .hint {
+      margin: 9px 0 0;
+      color: var(--muted);
+      font-size: 12px;
+    }
+
+    .config-status {
+      margin: 12px 0 0;
+      padding: 9px 11px;
+      border-radius: 10px;
+      background: #f7f4ec;
+      color: #5c676c;
+      font-size: 12px;
+    }
+
+    .status-ok { color: var(--good); font-weight: 700; }
+    .status-warn { color: var(--amber); margin-top: 4px; }
+    .status-error { color: var(--bad); font-weight: 700; }
+
+    details.advanced {
+      margin-top: 14px;
+      padding: 12px 14px;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      background: rgba(255, 255, 255, .45);
+    }
+
+    details.advanced summary {
+      cursor: pointer;
+      color: #49545a;
+      font-size: 12px;
+      font-weight: 700;
+    }
+
+    details.advanced .grid { margin-top: 12px; }
+
+    .table-wrap {
+      margin-top: 16px;
+      overflow-x: auto;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      background: #fffefb;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12.5px;
+      white-space: nowrap;
+    }
+
+    thead th {
+      padding: 10px 11px;
+      background: #f6f1e7;
+      color: #596468;
+      font-size: 11px;
+      font-weight: 800;
+      text-align: left;
+      letter-spacing: .02em;
+    }
+
+    tbody td {
+      padding: 10px 11px;
+      border-top: 1px solid #eee8dc;
+      vertical-align: middle;
+    }
+
+    tbody tr.candidate-row { cursor: pointer; }
+    tbody tr.candidate-row:hover { background: #f7fbf9; }
+    tbody tr.candidate-row.selected { background: #e9f5f2; }
+    tbody tr.candidate-row.selected td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
+    tbody tr.candidate-row:focus { outline: 2px solid rgba(15, 118, 110, .35); outline-offset: -2px; }
+
+    td.note {
+      max-width: 300px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      color: var(--muted);
+    }
+
+    td.empty, .empty {
+      padding: 14px;
+      color: var(--muted);
+      text-align: center;
+    }
+
+    .empty.good { color: var(--good); }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 3px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 800;
+      white-space: nowrap;
+    }
+
+    .badge-fit { background: #dcfce7; color: #166534; }
+    .badge-bad { background: #fee2e2; color: #991b1b; }
+
+    .metric-grid {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 10px;
+      margin: 14px 0;
+    }
+
+    .metric-grid.compact { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+
+    .metric {
+      min-width: 0;
+      padding: 11px 12px;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      background: #fffefb;
+    }
+
+    .metric-label {
+      display: block;
+      color: var(--muted);
+      font-size: 11px;
+      line-height: 1.35;
+    }
+
+    .metric strong {
+      display: block;
+      margin-top: 4px;
+      font-size: 15px;
+      line-height: 1.3;
+      letter-spacing: -.01em;
+      word-break: break-word;
+    }
+
+    .formula {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: 8px;
+      margin: 10px 0 0;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: #f5f1e8;
+      color: #455157;
+      font-size: 12px;
+    }
+
+    .formula-label {
+      color: var(--accent-dark);
+      font-weight: 800;
+      font-size: 11px;
+      letter-spacing: .06em;
+      text-transform: uppercase;
+      flex: 0 0 auto;
+    }
+
+    .formula code { white-space: normal; word-break: break-word; }
+
+    .selected-head {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 4px;
+    }
+
+    .selected-head strong { font-size: 16px; }
+
+    .ratio-line {
+      display: flex;
+      align-items: baseline;
+      flex-wrap: wrap;
+      gap: 8px 12px;
+      margin-top: 12px;
+      padding: 13px 14px;
+      border-radius: 12px;
+      background: var(--soft);
+      border: 1px solid #d7ebe6;
+    }
+
+    .ratio-line strong {
+      color: var(--accent-dark);
+      font-size: 20px;
+      letter-spacing: -.02em;
+    }
+
+    .pd-kv {
+      margin: 12px 0;
+      padding: 11px 12px;
+      border-left: 3px solid #d6b277;
+      background: #fbf5e9;
+      border-radius: 0 10px 10px 0;
+      color: #505c61;
+    }
+
+    .warning-list {
+      margin: 8px 0 0;
+      padding-left: 20px;
+      color: #8a4b08;
+    }
+
+    .warning-list li { margin: 5px 0; }
+
+    .split {
+      display: grid;
+      grid-template-columns: minmax(0, 1.2fr) minmax(0, .8fr);
+      gap: 16px;
+    }
+
+    .subsection-title {
+      margin: 20px 0 0;
+      padding-top: 14px;
+      border-top: 1px dashed var(--line);
+      color: #364349;
+      font-size: 13px;
+      font-weight: 800;
+    }
+
+    .grid > .field.wide { grid-column: span 2; }
+    .grid > .field.full { grid-column: 1 / -1; }
+
+    .code-formula {
+      display: grid;
+      gap: 8px;
+      margin-top: 10px;
+    }
+
+    .code-formula p {
+      margin: 0;
+      padding: 8px 10px;
+      border-radius: 9px;
+      background: #f6f2e9;
+      color: #4d595e;
+      font-size: 12px;
+    }
+
+    .footer {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 0 24px 42px;
+      color: var(--muted);
+      font-size: 12px;
+    }
+
+    .footer a { color: var(--accent-dark); }
+
+    @media (max-width: 980px) {
+      .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .grid-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .metric-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      .metric-grid.compact { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      .split { grid-template-columns: 1fr; }
+    }
+
+    @media (max-width: 620px) {
+      .hero { padding: 30px 16px 12px; }
+      .layout { padding: 0 16px 34px; gap: 14px; }
+      .card { padding: 17px; border-radius: 15px; }
+      .toolbar { align-items: stretch; }
+      .toolbar .field { flex: 1 1 150px; }
+      .grid, .grid-3, .grid-2 { grid-template-columns: 1fr; }
+      .grid > .field.wide, .grid > .field.full { grid-column: auto; }
+      .metric-grid, .metric-grid.compact { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .ratio-line strong { font-size: 17px; }
+    }
+
+    @media print {
+      body { background: #fff; }
+      .card { box-shadow: none; break-inside: avoid; }
+      .btn, .file-input, input[type="file"] { display: none !important; }
+    }
+  </style>
+</head>
+<body>
+  <header class="hero">
+    <div class="eyebrow">AutoCalTools</div>
+    <h1>PD / KV Cache Calculator</h1>
+    <p class="lede">
+      一个离线小工具：输入模型结构和 GPU 规格，粗算 <strong>KV Cache 大小、单实例显存与并发</strong>，
+      再结合实测的 P/D 吞吐给出 <strong>P:D 配比和节点需求</strong>。它不会替你猜吞吐——
+      “最优”并行配置最终来自压测。
+    </p>
+    <div class="tools-row">
+      <span class="pill">纯前端 · 无外部依赖</span>
+      <span class="pill">支持 GQA / MLA 公式</span>
+      <span class="pill">支持导入 Hugging Face config.json</span>
+      <span class="pill">TP / PP 候选扫描</span>
+    </div>
+  </header>
+
+  <main class="layout">
+    <section class="card" aria-labelledby="model-title">
+      <div class="card-head">
+        <span class="step">01</span>
+        <h2 id="model-title">模型与 KV Cache</h2>
+        <span class="spacer"></span>
+        <button type="button" class="btn ghost" id="loadExample">加载示例</button>
+      </div>
+
+      <div class="toolbar">
+        <div class="field">
+          <label for="preset">模型预设</label>
+          <select id="preset"></select>
+        </div>
+        <div class="field">
+          <label for="configFile">或导入模型 config.json</label>
+          <label class="file-input" for="configFile">选择 config.json<input type="file" id="configFile" accept=".json,application/json"></label>
+        </div>
+      </div>
+
+      <div class="grid">
+        <div class="field wide">
+          <label for="modelName">模型名称</label>
+          <input type="text" id="modelName" value="Llama 3.1 70B Instruct" autocomplete="off">
+        </div>
+        <div class="field">
+          <label for="architecture">架构</label>
+          <select id="architecture">
+            <option value="gqa">GQA / MQA（标准 KV heads）</option>
+            <option value="mla">MLA（压缩 latent）</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="paramsB">总参数量 <span class="sub">(B)</span></label>
+          <input type="number" id="paramsB" value="70.6" min="0" step="0.1" inputmode="decimal">
+        </div>
+        <div class="field">
+          <label for="layers">层数</label>
+          <input type="number" id="layers" value="80" min="1" step="1">
+        </div>
+        <div class="field">
+          <label for="heads">Attention heads</label>
+          <input type="number" id="heads" value="64" min="1" step="1">
+        </div>
+        <div class="field arch-gqa">
+          <label for="kvHeads">KV heads</label>
+          <input type="number" id="kvHeads" value="8" min="1" step="1">
+        </div>
+        <div class="field arch-gqa">
+          <label for="headDim">Head dim</label>
+          <input type="number" id="headDim" value="128" min="1" step="1">
+        </div>
+        <div class="field arch-mla">
+          <label for="kvLoraRank">kv_lora_rank</label>
+          <input type="number" id="kvLoraRank" value="0" min="0" step="1">
+        </div>
+        <div class="field arch-mla">
+          <label for="qkRopeDim">qk_rope_head_dim</label>
+          <input type="number" id="qkRopeDim" value="0" min="0" step="1">
+        </div>
+        <div class="field">
+          <label for="maxContext">Max context <span class="sub">(tokens)</span></label>
+          <input type="number" id="maxContext" value="131072" min="1" step="1024">
+        </div>
+        <div class="field">
+          <label for="weightsDtype">权重精度</label>
+          <select id="weightsDtype">
+            <option value="bf16">BF16 / FP16 (2B)</option>
+            <option value="fp8">FP8 (1B)</option>
+            <option value="int8">INT8 (1B)</option>
+            <option value="int4">INT4 (0.5B)</option>
+            <option value="fp32">FP32 (4B)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="kvDtype">KV 精度</label>
+          <select id="kvDtype">
+            <option value="bf16">BF16 / FP16 (2B)</option>
+            <option value="fp8">FP8 (1B)</option>
+            <option value="int8">INT8 (1B)</option>
+            <option value="fp32">FP32 (4B)</option>
+          </select>
+        </div>
+        <div class="field checkbox-field">
+          <div class="checkbox-line">
+            <input type="checkbox" id="isMoe">
+            <label for="isMoe">MoE 模型（含专家）</label>
+          </div>
+        </div>
+        <div class="field">
+          <label for="kvTokens">KV 计算 tokens / 序列</label>
+          <input type="number" id="kvTokens" value="32768" min="1" step="1024">
+        </div>
+        <div class="field">
+          <label for="kvSequences">序列数</label>
+          <input type="number" id="kvSequences" value="1" min="1" step="1">
+        </div>
+      </div>
+
+      <details class="advanced">
+        <summary>高级：混合注意力 / 手动 KV 覆盖</summary>
+        <div class="grid grid-3">
+          <div class="field">
+            <label for="fullLayers">全注意力层数 <span class="sub">(用于 KV)</span></label>
+            <input type="number" id="fullLayers" value="80" min="0" step="1">
+          </div>
+          <div class="field">
+            <label for="extraKvBytes">额外 KV bytes / token</label>
+            <input type="number" id="extraKvBytes" value="0" min="0" step="1">
+          </div>
+          <div class="field">
+            <label for="kvOverrideBytes">直接覆盖 KV bytes / token <span class="sub">(0=自动)</span></label>
+            <input type="number" id="kvOverrideBytes" value="0" min="0" step="1">
+          </div>
+        </div>
+        <p class="hint">遇到滑动窗口、压缩缓存、indexer cache 等模型专属结构时，可用额外 bytes 或直接覆盖来修正；完整公式请参考对应模型的实现。</p>
+      </details>
+
+      <div class="config-status" id="configStatus">已加载示例预设；模型结构与数据均可编辑。</div>
+      <div id="kvResult" aria-live="polite"></div>
+    </section>
+
+    <section class="card" aria-labelledby="hw-title">
+      <div class="card-head">
+        <span class="step">02</span>
+        <h2 id="hw-title">GPU 与实例并行</h2>
+      </div>
+
+      <div class="grid">
+        <div class="field">
+          <label for="gpuPreset">GPU 预设</label>
+          <select id="gpuPreset"></select>
+        </div>
+        <div class="field">
+          <label for="gpuMemGB">单卡显存 <span class="sub">(GB)</span></label>
+          <input type="number" id="gpuMemGB" value="141" min="1" step="1" inputmode="decimal">
+        </div>
+        <div class="field">
+          <label for="gpusPerNode">每节点 GPU 数</label>
+          <input type="number" id="gpusPerNode" value="8" min="1" step="1">
+        </div>
+        <div class="field">
+          <label for="nodes">可用节点数</label>
+          <input type="number" id="nodes" value="10" min="1" step="1">
+        </div>
+        <div class="field">
+          <label for="utilizationPct">显存利用率上限 <span class="sub">(%)</span></label>
+          <input type="number" id="utilizationPct" value="90" min="10" max="100" step="1" inputmode="decimal">
+        </div>
+        <div class="field">
+          <label for="overheadGB">预留运行时开销 <span class="sub">(GB/卡)</span></label>
+          <input type="number" id="overheadGB" value="4" min="0" step="0.5" inputmode="decimal">
+        </div>
+        <div class="field">
+          <label for="maxTp">候选最大 TP</label>
+          <input type="number" id="maxTp" value="8" min="1" step="1">
+        </div>
+        <div class="field">
+          <label for="maxPp">候选最大 PP</label>
+          <input type="number" id="maxPp" value="2" min="1" step="1">
+        </div>
+        <div class="field">
+          <label for="tp">当前 TP</label>
+          <input type="number" id="tp" value="8" min="1" step="1">
+        </div>
+        <div class="field">
+          <label for="pp">当前 PP</label>
+          <input type="number" id="pp" value="1" min="1" step="1">
+        </div>
+      </div>
+      <p class="hint">
+        候选表点击一行即可采用。TP 尽量留在 NVLink 域内；NVL72 是 72 卡机架域，不是普通 8 卡节点，按平台调度单元填写每节点 GPU 数。
+        显存判断使用 <code>权重/(TP×PP) + KV/(TP×PP) + 运行时开销 ≤ 单卡显存 × 利用率</code> 的近似。
+      </p>
+
+      <div class="table-wrap">
+        <table aria-label="TP/PP 候选配置">
+          <thead>
+            <tr>
+              <th>TP</th>
+              <th>PP</th>
+              <th>GPU/实例</th>
+              <th>权重/GPU</th>
+              <th>显存</th>
+              <th>最大并发(平均)</th>
+              <th>最大并发(max ctx)</th>
+              <th>备注</th>
+            </tr>
+          </thead>
+          <tbody id="candidateRows"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card" aria-labelledby="work-title">
+      <div class="card-head">
+        <span class="step">03</span>
+        <h2 id="work-title">流量与实测吞吐</h2>
+      </div>
+
+      <div class="grid">
+        <div class="field">
+          <label for="inputTokens">平均输入 tokens</label>
+          <input type="number" id="inputTokens" value="2000" min="1" step="1">
+        </div>
+        <div class="field">
+          <label for="outputTokens">平均输出 tokens</label>
+          <input type="number" id="outputTokens" value="500" min="1" step="1">
+        </div>
+        <div class="field">
+          <label for="requestRate">请求速率 R <span class="sub">(req/s)</span></label>
+          <input type="number" id="requestRate" value="10" min="0" step="0.1" inputmode="decimal">
+        </div>
+        <div class="field">
+          <label for="headroomPct">额外冗余 <span class="sub">(%)</span></label>
+          <input type="number" id="headroomPct" value="20" min="0" step="1" inputmode="decimal">
+        </div>
+        <div class="field">
+          <label for="prefillThroughput">P 实例 C_P <span class="sub">(input tok/s)</span></label>
+          <input type="number" id="prefillThroughput" value="20000" min="0" step="1000" inputmode="decimal">
+        </div>
+        <div class="field">
+          <label for="decodeThroughput">D 实例 C_D <span class="sub">(output tok/s)</span></label>
+          <input type="number" id="decodeThroughput" value="2000" min="0" step="100" inputmode="decimal">
+        </div>
+        <div class="field">
+          <label for="networkBandwidthGBps">KV 传输有效带宽 <span class="sub">(GB/s)</span></label>
+          <input type="number" id="networkBandwidthGBps" value="50" min="0" step="1" inputmode="decimal">
+        </div>
+      </div>
+      <p class="hint">
+        <strong>C_P / C_D 必须是压测值</strong>：同样 TP/PP、目标并发、目标 TTFT/TPOT 下，一个 P 实例每秒处理多少输入 token、一个 D 实例每秒生成多少输出 token。
+        示例里的 20000 / 2000 只是占位数字，请替换。改变 TP/PP 后要重新测。
+      </p>
+    </section>
+
+    <section class="card" id="results" aria-labelledby="res-title">
+      <div class="card-head">
+        <span class="step">04</span>
+        <h2 id="res-title">结果</h2>
+      </div>
+
+      <h3 class="subsection-title" style="margin-top:0;border-top:0;padding-top:0">当前模型实例</h3>
+      <div id="selectedResult" aria-live="polite"></div>
+
+      <h3 class="subsection-title">P : D 配比与节点需求</h3>
+      <div id="pdResult" aria-live="polite"></div>
+
+      <h3 class="subsection-title">需要注意的地方</h3>
+      <div id="warningList" aria-live="polite"></div>
+    </section>
+
+    <section class="card" aria-labelledby="formula-title">
+      <div class="card-head">
+        <span class="step">?</span>
+        <h2 id="formula-title">公式与口径</h2>
+      </div>
+      <div class="split">
+        <div>
+          <div class="code-formula">
+            <p><strong>权重显存：</strong>总参数量 × 精度字节数（MoE 包括全部专家权重；DP 会复制整份权重）</p>
+            <p><strong>GQA KV/token：</strong>2 × 全注意力层数 × KV heads × head_dim × KV 精度字节；TP/PP 均匀切分是近似</p>
+            <p><strong>MLA KV/token：</strong>全注意力层数 × (kv_lora_rank + qk_rope_head_dim) × KV 精度字节</p>
+            <p><strong>显存约束：</strong>权重/GPU + KV/GPU + 运行时开销 ≤ 单卡显存 × gpu_memory_utilization</p>
+            <p><strong>P/D 配比：</strong>P 需求 ∝ R × 输入 token / C_P；D 需求 ∝ R × 输出 token / C_D</p>
+            <p><strong>KV 传输：</strong>KV/token × 输入 token / 有效带宽；它会计入 TTFT</p>
+          </div>
+        </div>
+        <div>
+          <p class="hint">
+            <strong>这不是自动求解器。</strong>真实最优值取决于 vLLM 版本的并行支持、MoE EP/EPLB、batch、prefix cache 命中率、网络拓扑和 SLO。
+            工具帮你划出“装得下 / 需要多少 P:D / 网络是否拖后腿”的可行域，最终请用生产输入输出分布压测。
+          </p>
+          <p class="hint">
+            KVCache 口径参考了 KVCache.AI 的 KV Cache Size Calculator：只计算逻辑 payload，不含权重、分页填充和临时 buffer。
+            混合注意力、压缩 KV、indexer cache 等模型专属结构请用高级覆盖项或对应模型的公式。
+          </p>
+          <p class="hint">
+            TP/PP 候选扫描和 P:D 计算目前假设 P、D 使用相同的 TP×PP（MooncakeConnector 当前常见约束）。
+            如果 P/D 使用不同 TP/EP，请分别测 C_P、C_D 并分别计算一个模型的实例资源。
+          </p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <p>
+      AutoCalTools · PD / KV Cache Calculator ·
+      Inspired by <a href="https://kvcache.ai/tools/kv-cache-size-calculator/" target="_blank" rel="noreferrer">KVCache.AI KV Cache Size Calculator</a>.
+      All calculations run locally in your browser.
+    </p>
+  </footer>
+
+  <noscript>
+    <p style="max-width:1180px;margin:0 auto;padding:0 24px 40px;color:#b42318">需要启用 JavaScript 才能运行计算器。</p>
+  </noscript>
+
+  <script src="calc.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

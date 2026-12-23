@@ -1,0 +1,9 @@
+{
+  "name": "pd-config-calculator",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Offline KV cache and PD parallel configuration calculator",
+  "scripts": {
+    "test": "node tests/calc.test.js"
+  }
+}

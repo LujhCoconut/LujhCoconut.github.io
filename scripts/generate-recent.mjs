@@ -19,6 +19,7 @@ const ignoredFiles = new Set([
   'pim_temp.html',
   'trivial_temp.html',
   'leetcodetemp.html',
+  'tools/pd-config-calculator/index.html',
   'to_be_updated.html',
   'to_be_read.html',
 ]);
@@ -27,7 +28,7 @@ function walk(directory) {
   const files = [];
   for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
     const absolute = path.join(directory, entry.name);
-    const relative = path.relative(root, absolute);
+    const relative = path.relative(root, absolute).split(path.sep).join('/');
     if (entry.isDirectory()) {
       if (!excludedDirectories.has(relative)) files.push(...walk(absolute));
       continue;

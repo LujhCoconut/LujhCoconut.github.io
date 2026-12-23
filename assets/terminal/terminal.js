@@ -49,6 +49,7 @@ function helpPage() {
       <span>${commandLink('recent')}</span><span>recently added notes and reading · alias: updates</span>
       <span>${commandLink('presentations')}</span><span>presentations and mini courses</span>
       <span>${commandLink('notes')}</span><span>notes and tutorials · alias: blog</span>
+      <span>${commandLink('tools')}</span><span>calculators and small tools</span>
       <span>${commandLink('essays')}</span><span>碎碎念与随笔 · alias: essay</span>
       <span>${commandLink('contact')}</span><span>email and GitHub</span>
       <span>cat &lt;file&gt;</span><span>print a page, e.g. cat about.txt</span>
@@ -72,6 +73,7 @@ function listPage() {
       <li>${commandLink('recent', 'recent.txt')}</li>
       <li>${commandLink('presentations', 'presentations.txt')}</li>
       <li>${commandLink('notes', 'notes/')}</li>
+      <li>${commandLink('tools', 'tools.txt')}</li>
       <li>${commandLink('essays', 'essays/')}</li>
       <li>${commandLink('contact', 'contact.txt')}</li>
     </ul>
@@ -85,6 +87,7 @@ function treePage() {
 ├── recent.txt
 ├── presentations.txt
 ├── contact.txt
+├── tools.txt
 ├── notes/
 │   ├── systems/
 │   ├── paper-notes/

@@ -32,6 +32,7 @@ export const pages = {
       <li>${command('recent')} <span class="terminal-dim">— recently added notes and reading</span></li>
       <li>${command('presentations')} <span class="terminal-dim">— presentations and mini courses</span></li>
       <li>${command('notes')} <span class="terminal-dim">— long-form notes from the legacy site</span></li>
+      <li>${command('tools')} <span class="terminal-dim">— calculators and small tools</span></li>
       <li>${command('essays')} <span class="terminal-dim">— 碎碎念与随笔</span></li>
       <li>${command('contact')} <span class="terminal-dim">— email and GitHub</span></li>
     </ul>
@@ -72,6 +73,18 @@ export const pages = {
       <p class="terminal-dim">vLLM mini courses · Bilibili · 2026-07-11</p>
     </div>`,
 
+  tools: `${heading('Tools & Calculators')}
+    <p>Small, self-contained tools for architecture, systems, and LLM serving capacity planning.</p>
+    <div class="terminal-entry">
+      <p><span class="terminal-tag">LLM Serving</span><strong>${link('./tools/pd-config-calculator/', 'PD / KV Cache Calculator')}</strong></p>
+      <p class="terminal-dim">KV Cache size for GQA/MLA models, TP/PP memory feasibility, P:D ratio from measured throughput, and KV transfer estimate. Runs fully in the browser.</p>
+    </div>
+    <h2 class="terminal-section">## Fundamental Tools</h2>
+    <ul class="terminal-list links">
+      <li>${link('./tools.html', 'Fundamental Tools')} <span class="terminal-dim">— Linux CLI · Vim · SSH · SCP</span></li>
+    </ul>
+    <p class="terminal-tip">More small calculators will be added here. Source and feedback: ${link('https://github.com/LujhCoconut', 'GitHub')}.</p>`,
+
   notes: `${heading('Notes & Tutorials')}
     <p>The original articles stay exactly where they are; this is a terminal-style index into them.</p>
     <h2 class="terminal-section">## Systems & Architecture</h2>
@@ -92,6 +105,7 @@ export const pages = {
     <h2 class="terminal-section">## Small Things</h2>
     <ul class="terminal-list links">
       <li>${link('./problems.html', 'Bugs & Problems Fixed')}</li>
+      <li>${link('./tools/pd-config-calculator/', 'PD / KV Cache Calculator')} <span class="terminal-dim">— KV cache · TP/PP · P:D planning</span></li>
       <li>${link('./tools.html', 'Fundamental Tools')} <span class="terminal-dim">— Linux CLI · Vim · SSH · SCP</span></li>
       <li>${link('./draw/draw.html', '科研制图 Python 模板')}</li>
       <li>${link('./trivial_obs.html', '杂货铺')} <span class="terminal-dim">— assorted ideas and observations</span></li>
@@ -126,6 +140,12 @@ export const aliases = {
   talks: 'presentations',
   blog: 'notes',
   tutorials: 'notes',
+  tool: 'tools',
+  tools: 'tools',
+  calc: 'tools',
+  calculator: 'tools',
+  autocal: 'tools',
+  autocaltools: 'tools',
   essay: 'essays',
   musings: 'essays',
   thoughts: 'essays',
@@ -147,6 +167,8 @@ export const fileToPage = {
   'talks.txt': 'presentations',
   'notes': 'notes',
   'notes/': 'notes',
+  'tools': 'tools',
+  'tools.txt': 'tools',
   'essays': 'essays',
   'essays/': 'essays',
   'essays.txt': 'essays',

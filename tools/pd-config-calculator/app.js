@@ -1,0 +1,413 @@
+(function () {
+  'use strict';
+
+  const P = window.PDCalc;
+  const $ = function (id) { return document.getElementById(id); };
+  const get = function (id) { return $(id).value; };
+  const num = function (id, fallback) {
+    const n = parseFloat($(id).value);
+    return Number.isFinite(n) ? n : fallback;
+  };
+
+  function esc(value) {
+    return String(value).replace(/[&<>"']/g, function (ch) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
+    });
+  }
+
+  function setValue(id, value) {
+    const el = $(id);
+    if (!el) return;
+    el.value = value === null || value === undefined ? '' : value;
+  }
+
+  function syncArchFields() {
+    const mla = get('architecture') === 'mla';
+    document.querySelectorAll('.arch-gqa').forEach(function (el) {
+      el.hidden = mla;
+    });
+    document.querySelectorAll('.arch-mla').forEach(function (el) {
+      el.hidden = !mla;
+    });
+  }
+
+  function readModel() {
+    const layers = Math.max(1, Math.floor(num('layers', 1)));
+    return {
+      name: get('modelName') || 'Custom model',
+      architecture: get('architecture'),
+      paramsB: Math.max(0, num('paramsB', 0)),
+      layers: layers,
+      heads: Math.max(1, Math.floor(num('heads', 1))),
+      kvHeads: Math.max(1, Math.floor(num('kvHeads', 1))),
+      headDim: Math.max(1, num('headDim', 128)),
+      kvLoraRank: Math.max(0, Math.floor(num('kvLoraRank', 0))),
+      qkRopeDim: Math.max(0, Math.floor(num('qkRopeDim', 0))),
+      fullLayers: Math.max(0, Math.floor(num('fullLayers', layers))),
+      maxContext: Math.max(1, Math.floor(num('maxContext', 4096))),
+      weightsDtype: get('weightsDtype'),
+      kvDtype: get('kvDtype'),
+      moe: $('isMoe').checked,
+      extraKvBytes: Math.max(0, num('extraKvBytes', 0)),
+      kvOverrideBytes: Math.max(0, num('kvOverrideBytes', 0)),
+      kvTokensPerSequence: Math.max(1, Math.floor(num('kvTokens', 32768))),
+      kvSequences: Math.max(1, Math.floor(num('kvSequences', 1)))
+    };
+  }
+
+  function readHardware() {
+    return {
+      gpuMemGB: Math.max(1, num('gpuMemGB', 80)),
+      gpusPerNode: Math.max(1, Math.floor(num('gpusPerNode', 8))),
+      nodes: Math.max(1, Math.floor(num('nodes', 1))),
+      utilization: Math.min(1, Math.max(0.1, num('utilizationPct', 90) / 100)),
+      overheadGB: Math.max(0, num('overheadGB', 4)),
+      maxTp: Math.max(1, Math.floor(num('maxTp', 8))),
+      maxPp: Math.max(1, Math.floor(num('maxPp', 2)))
+    };
+  }
+
+  function readWorkload() {
+    return {
+      inputTokens: Math.max(1, num('inputTokens', 2000)),
+      outputTokens: Math.max(1, num('outputTokens', 500)),
+      requestRate: Math.max(0, num('requestRate', 0)),
+      prefillThroughput: Math.max(0, num('prefillThroughput', 0)),
+      decodeThroughput: Math.max(0, num('decodeThroughput', 0)),
+      headroomPct: Math.max(0, num('headroomPct', 20)),
+      networkBandwidthGBps: Math.max(0, num('networkBandwidthGBps', 50))
+    };
+  }
+
+  function formatNum(value, digits) {
+    if (value === null || value === undefined || !Number.isFinite(value)) return '—';
+    return value.toFixed(digits === undefined ? 2 : digits).replace(/\.0+$/, '');
+  }
+
+  function renderKV(kv, model, workload) {
+    const averageTokens = workload.inputTokens + workload.outputTokens;
+    const perRequest = kv.perTokenBytes * averageTokens;
+    const maxContextRequest = kv.perTokenBytes * model.maxContext;
+    $('kvResult').innerHTML =
+      '<div class="metric-grid">' +
+        '<div class="metric"><span class="metric-label">KV / token</span><strong>' + esc(P.formatBytes(kv.perTokenBytes)) + '</strong></div>' +
+        '<div class="metric"><span class="metric-label">KV / 序列（' + esc(kv.tokensPerSequence.toLocaleString('en-US')) + ' tokens）</span><strong>' + esc(P.formatBytes(kv.perSequenceBytes)) + '</strong></div>' +
+        '<div class="metric"><span class="metric-label">总逻辑 KV（' + esc(kv.sequences.toLocaleString('en-US')) + ' 条序列）</span><strong>' + esc(P.formatBytes(kv.totalBytes)) + '</strong></div>' +
+        '<div class="metric"><span class="metric-label">平均单请求 KV（输入+输出）</span><strong>' + esc(P.formatBytes(perRequest)) + '</strong></div>' +
+        '<div class="metric"><span class="metric-label">Max context 单请求 KV</span><strong>' + esc(P.formatBytes(maxContextRequest)) + '</strong></div>' +
+      '</div>' +
+      '<p class="formula"><span class="formula-label">公式</span><code>' + esc(kv.formula) + '</code></p>' +
+      '<p class="hint">逻辑 payload，不含权重、allocator/page padding、临时运行时 buffer；与 KVCache.AI 的计算口径类似。' +
+      (model.architecture === 'mla' ? ' MLA 使用压缩的 KV latent（kv_lora_rank + qk_rope_head_dim），不要套 GQA 的 2 × KV heads 公式。' : '') +
+      '</p>';
+  }
+
+  function renderCandidates(rows, selected, ready) {
+    const tbody = $('candidateRows');
+    if (!ready) {
+      tbody.innerHTML = '<tr><td colspan="8" class="empty">请先填写总参数量（B），才能判断权重显存是否放得下。</td></tr>';
+      return;
+    }
+    if (!rows.length) {
+      tbody.innerHTML = '<tr><td colspan="8" class="empty">没有候选配置，请调整最大 TP/PP。</td></tr>';
+      return;
+    }
+    tbody.innerHTML = rows.map(function (row) {
+      const isSelected = row.tp === selected.tp && row.pp === selected.pp;
+      const fitText = row.fits ? '可放下' : '放不下';
+      const fitClass = row.fits ? 'badge-fit' : 'badge-bad';
+      const notes = row.warnings.length ? row.warnings[0] : '';
+      return '<tr class="candidate-row' + (isSelected ? ' selected' : '') + '" data-tp="' + row.tp + '" data-pp="' + row.pp + '" tabindex="0" title="点击采用 TP=' + row.tp + ', PP=' + row.pp + '">' +
+        '<td><strong>' + row.tp + '</strong></td>' +
+        '<td>' + row.pp + '</td>' +
+        '<td>' + row.gpusPerInstance + '</td>' +
+        '<td>' + row.weightsPerGpuGB.toFixed(2) + ' GB</td>' +
+        '<td><span class="badge ' + fitClass + '">' + fitText + '</span></td>' +
+        '<td>' + esc(P.formatCount(row.maxRequestsAvg)) + '</td>' +
+        '<td>' + esc(P.formatCount(row.maxRequestsMaxContext)) + '</td>' +
+        '<td class="note">' + esc(notes) + '</td>' +
+      '</tr>';
+    }).join('');
+  }
+
+  function renderSelected(selected, ready) {
+    if (!ready) {
+      $('selectedResult').innerHTML = '<div class="empty">缺少模型参数量，无法判断显存。</div>';
+      return;
+    }
+    const fitLabel = selected.fits ? '显存可放下' : '显存放不下';
+    const fitClass = selected.fits ? 'badge-fit' : 'badge-bad';
+    $('selectedResult').innerHTML =
+      '<div class="selected-head"><strong>TP=' + selected.tp + ' × PP=' + selected.pp + '</strong>' +
+        '<span class="badge ' + fitClass + '">' + fitLabel + '</span></div>' +
+      '<div class="metric-grid compact">' +
+        '<div class="metric"><span class="metric-label">实例 GPU</span><strong>' + selected.gpusPerInstance + '</strong></div>' +
+        '<div class="metric"><span class="metric-label">权重 / GPU</span><strong>' + selected.weightsPerGpuGB.toFixed(2) + ' GB</strong></div>' +
+        '<div class="metric"><span class="metric-label">单卡可用显存</span><strong>' + selected.usableGB.toFixed(1) + ' GB</strong></div>' +
+        '<div class="metric"><span class="metric-label">KV 容量 / 实例</span><strong>' + selected.totalKvGB.toFixed(1) + ' GB</strong></div>' +
+        '<div class="metric"><span class="metric-label">最大并发（平均长度）</span><strong>' + esc(P.formatCount(selected.maxRequestsAvg)) + '</strong></div>' +
+        '<div class="metric"><span class="metric-label">最大并发（max context）</span><strong>' + esc(P.formatCount(selected.maxRequestsMaxContext)) + '</strong></div>' +
+      '</div>' +
+      '<p class="hint">“可放下”只检查权重 + 运行时开销 + KV 预算；最终还要看目标并发、batch、prefix 命中率和 vLLM 实测。</p>';
+  }
+
+  function renderPD(pd, model, ready) {
+    const p = pd;
+    const ratio = p.canRatio ? p.ratio : '—';
+    let allocation = '';
+    if (p.pNeeded === null) {
+      allocation = '<div class="empty">填写“平均请求速率 R”后，这里给出 P/D 实例数、GPU 和节点估算。</div>';
+    } else {
+      allocation =
+        '<div class="metric-grid compact">' +
+          '<div class="metric"><span class="metric-label">P 实例需求（不含冗余）</span><strong>' + formatNum(p.pNeeded) + '</strong></div>' +
+          '<div class="metric"><span class="metric-label">D 实例需求（不含冗余）</span><strong>' + formatNum(p.dNeeded) + '</strong></div>' +
+          '<div class="metric"><span class="metric-label">P 实例（含冗余）</span><strong>' + formatNum(p.pProvisioned) + '</strong></div>' +
+          '<div class="metric"><span class="metric-label">D 实例（含冗余）</span><strong>' + formatNum(p.dProvisioned) + '</strong></div>' +
+          '<div class="metric"><span class="metric-label">所需 GPU</span><strong>' + formatNum(p.totalGpus, 1) + '</strong></div>' +
+          '<div class="metric"><span class="metric-label">所需节点（向上取整）</span><strong>' + (p.totalNodes === null ? '—' : p.totalNodes) + '</strong></div>' +
+        '</div>';
+    }
+
+    const transfer = p.transferMs === null
+      ? '—'
+      : p.transferMs.toFixed(1) + ' ms';
+    const prefill = p.prefillMs === null ? '—' : p.prefillMs.toFixed(1) + ' ms';
+    const transferRatio = p.transferRatio === null ? '—' : (p.transferRatio * 100).toFixed(1) + '%';
+
+    $('pdResult').innerHTML =
+      '<div class="ratio-line"><span class="metric-label">P : D 需求占比（按 token 吞吐）</span><strong>' + esc(ratio) + '</strong></div>' +
+      '<p class="hint">C_P 是 P 实例的 input tokens/s，C_D 是 D 实例的 output tokens/s；两者必须来自同一种 TP/PP 配置、目标并发和 SLO 下的实测。' +
+      (ready ? '' : ' 当前缺少模型参数量，P:D 配比仍可算，但显存结论不可信。') + '</p>' +
+      allocation +
+      '<p class="pd-kv"><span class="metric-label">平均 prompt 的 KV transfer</span> ' +
+        '<strong>' + esc(P.formatBytes(p.transferBytes)) + '</strong> · 约 <strong>' + esc(transfer) + '</strong>' +
+        '（有效带宽 ' + esc(num('networkBandwidthGBps', 0)) + ' GB/s）</p>' +
+      '<div class="metric-grid compact">' +
+        '<div class="metric"><span class="metric-label">估算 prefill 时间（单实例）</span><strong>' + esc(prefill) + '</strong></div>' +
+        '<div class="metric"><span class="metric-label">KV transfer / prefill</span><strong>' + esc(transferRatio) + '</strong></div>' +
+      '</div>' +
+      '<p class="hint">余量按需求 × (1 + 额外余量%) 计算；实例数可超过 1 的小数，实际部署要向上取整并预留故障容量。' +
+      '这里假设 P/D 使用同一实例并行配置（例如 MooncakeConnector 当前常见约束）；若 P/D 异构，需要分别计算并使用各自实测吞吐。</p>';
+  }
+
+  function renderWarnings(warnings) {
+    const unique = [];
+    warnings.forEach(function (w) {
+      if (w && unique.indexOf(w) === -1) unique.push(w);
+    });
+    if (!unique.length) {
+      $('warningList').innerHTML = '<div class="empty good">暂无显著告警。上线前仍请用真实压测确认。</div>';
+      return;
+    }
+    $('warningList').innerHTML = '<ul class="warning-list">' + unique.map(function (w) {
+      return '<li>' + esc(w) + '</li>';
+    }).join('') + '</ul>';
+  }
+
+  function refresh() {
+    syncArchFields();
+    const model = readModel();
+    const hardware = readHardware();
+    const workload = readWorkload();
+    const selected = { tp: num('tp', 8), pp: num('pp', 1) };
+    const ready = model.paramsB > 0;
+    const kv = P.kvSize(model, model.kvTokensPerSequence, model.kvSequences);
+    const warnings = [];
+
+    if (!ready) warnings.push('请填写模型总参数量（B）后再判断权重显存；config.json 通常不包含该值。');
+    if (model.kvTokensPerSequence > model.maxContext) {
+      warnings.push('KV 计算的 tokens/序列大于模型 maxContext，结果可能不是实际可分配长度。');
+    }
+    if (model.architecture === 'mla' && !model.kvLoraRank) {
+      warnings.push('MLA 架构需要 kv_lora_rank 和 qk_rope_head_dim；填 0 会得到错误的 KV size。');
+    }
+    if (model.fullLayers <= 0) {
+      warnings.push('fullLayers 为 0，KV 计算会退化为按 layers 计算；混合注意力模型请谨慎。');
+    }
+
+    renderKV(kv, model, workload);
+
+    if (ready) {
+      const rows = P.enumerateParallelConfigs(model, hardware, workload, {
+        maxTp: hardware.maxTp,
+        maxPp: hardware.maxPp
+      });
+      const pd = P.computePD(model, hardware, workload, selected);
+      renderCandidates(rows, selected, true);
+      renderSelected(pd.selected, true);
+      renderPD(pd, model, true);
+      warnings.push.apply(warnings, pd.warnings);
+    } else {
+      renderCandidates([], selected, false);
+      renderSelected(null, false);
+      const pd = P.computePD(model, hardware, workload, selected);
+      renderPD(pd, model, false);
+      warnings.push.apply(warnings, pd.warnings);
+    }
+    renderWarnings(warnings);
+  }
+
+  function applyPreset(key) {
+    const preset = P.MODEL_PRESETS[key];
+    if (!preset) return;
+    $('preset').value = key;
+    setValue('modelName', preset.label);
+    setValue('architecture', preset.architecture);
+    setValue('paramsB', preset.paramsB);
+    setValue('layers', preset.layers);
+    setValue('heads', preset.heads);
+    setValue('kvHeads', preset.kvHeads);
+    setValue('headDim', preset.headDim);
+    setValue('kvLoraRank', preset.kvLoraRank);
+    setValue('qkRopeDim', preset.qkRopeDim);
+    setValue('fullLayers', preset.fullLayers);
+    setValue('maxContext', preset.maxContext);
+    setValue('weightsDtype', preset.weightsDtype);
+    setValue('kvDtype', preset.kvDtype);
+    $('isMoe').checked = Boolean(preset.moe);
+    setValue('kvTokens', Math.min(32768, preset.maxContext));
+    setValue('kvSequences', 1);
+    setValue('extraKvBytes', 0);
+    setValue('kvOverrideBytes', 0);
+    $('configStatus').innerHTML = '<span class="status-ok">已加载预设：' + esc(preset.label) + '</span>';
+    syncArchFields();
+    refresh();
+  }
+
+  function applyConfigFile(file) {
+    const reader = new FileReader();
+    reader.onload = function () {
+      try {
+        const parsed = P.parseConfigJSON(String(reader.result));
+        const patch = parsed.patch;
+        setValue('modelName', parsed.name);
+        setValue('architecture', patch.architecture || 'gqa');
+        setValue('paramsB', patch.paramsB === undefined ? '' : patch.paramsB);
+        setValue('layers', patch.layers || '');
+        setValue('heads', patch.heads || '');
+        setValue('kvHeads', patch.kvHeads || '');
+        setValue('headDim', patch.headDim || '');
+        setValue('kvLoraRank', patch.kvLoraRank || 0);
+        setValue('qkRopeDim', patch.qkRopeDim || 0);
+        setValue('fullLayers', patch.fullLayers || patch.layers || '');
+        setValue('maxContext', patch.maxContext || 4096);
+        setValue('weightsDtype', patch.weightsDtype || 'bf16');
+        setValue('kvDtype', patch.weightsDtype === 'fp8' ? 'bf16' : (patch.weightsDtype || 'bf16'));
+        $('isMoe').checked = Boolean(patch.moe);
+        setValue('kvTokens', Math.min(32768, Number(patch.maxContext || 4096)));
+        setValue('kvSequences', 1);
+        setValue('extraKvBytes', 0);
+        setValue('kvOverrideBytes', 0);
+        $('preset').value = 'custom';
+        $('configStatus').innerHTML =
+          '<span class="status-ok">已解析 config.json：' + esc(parsed.name) + '</span>' +
+          (parsed.warnings.length ? '<div class="status-warn">' + parsed.warnings.map(esc).join('<br>') + '</div>' : '');
+        syncArchFields();
+        refresh();
+      } catch (err) {
+        $('configStatus').innerHTML = '<span class="status-error">解析失败：' + esc(err.message) + '</span>';
+      }
+    };
+    reader.readAsText(file);
+  }
+
+  function loadExample() {
+    applyPreset('llama31_70b');
+    setValue('gpuPreset', 'h200');
+    setValue('gpuMemGB', 141);
+    setValue('gpusPerNode', 8);
+    setValue('nodes', 10);
+    setValue('utilizationPct', 90);
+    setValue('overheadGB', 4);
+    setValue('maxTp', 8);
+    setValue('maxPp', 2);
+    setValue('tp', 8);
+    setValue('pp', 1);
+    setValue('inputTokens', 2000);
+    setValue('outputTokens', 500);
+    setValue('requestRate', 10);
+    setValue('prefillThroughput', 20000);
+    setValue('decodeThroughput', 2000);
+    setValue('headroomPct', 20);
+    setValue('networkBandwidthGBps', 50);
+    $('configStatus').innerHTML = '<span class="status-ok">已加载示例：Llama-3.1-70B / 8×H200 / 10 节点 / 示例吞吐（请替换成压测值）</span>';
+    refresh();
+  }
+
+  function init() {
+    Object.keys(P.MODEL_PRESETS).forEach(function (key) {
+      const opt = document.createElement('option');
+      opt.value = key;
+      opt.textContent = P.MODEL_PRESETS[key].label;
+      $('preset').appendChild(opt);
+    });
+    Object.keys(P.GPU_PRESETS).forEach(function (key) {
+      const opt = document.createElement('option');
+      opt.value = key;
+      opt.textContent = P.GPU_PRESETS[key].label;
+      $('gpuPreset').appendChild(opt);
+    });
+
+    $('preset').addEventListener('change', function () {
+      if ($('preset').value !== 'custom') applyPreset($('preset').value);
+    });
+    $('gpuPreset').addEventListener('change', function () {
+      const key = $('gpuPreset').value;
+      if (key && key !== 'custom' && P.GPU_PRESETS[key]) {
+        setValue('gpuMemGB', P.GPU_PRESETS[key].memoryGB);
+      }
+      refresh();
+    });
+    $('configFile').addEventListener('change', function (evt) {
+      const file = evt.target.files && evt.target.files[0];
+      if (file) applyConfigFile(file);
+    });
+    $('loadExample').addEventListener('click', loadExample);
+    $('candidateRows').addEventListener('click', function (evt) {
+      const row = evt.target.closest('tr[data-tp]');
+      if (!row) return;
+      setValue('tp', row.getAttribute('data-tp'));
+      setValue('pp', row.getAttribute('data-pp'));
+      refresh();
+    });
+    $('candidateRows').addEventListener('keydown', function (evt) {
+      if (evt.key !== 'Enter' && evt.key !== ' ') return;
+      const row = evt.target.closest('tr[data-tp]');
+      if (!row) return;
+      evt.preventDefault();
+      setValue('tp', row.getAttribute('data-tp'));
+      setValue('pp', row.getAttribute('data-pp'));
+      refresh();
+    });
+
+    document.querySelectorAll('input, select').forEach(function (el) {
+      if (['preset', 'gpuPreset', 'configFile'].indexOf(el.id) !== -1) return;
+      el.addEventListener('input', refresh);
+      el.addEventListener('change', refresh);
+    });
+
+    // Default view: a concrete, editable example.
+    $('gpuPreset').value = 'h200';
+    applyPreset('llama31_70b');
+    setValue('gpuMemGB', 141);
+    setValue('gpusPerNode', 8);
+    setValue('nodes', 10);
+    setValue('utilizationPct', 90);
+    setValue('overheadGB', 4);
+    setValue('maxTp', 8);
+    setValue('maxPp', 2);
+    setValue('tp', 8);
+    setValue('pp', 1);
+    setValue('inputTokens', 2000);
+    setValue('outputTokens', 500);
+    setValue('requestRate', 10);
+    setValue('prefillThroughput', 20000);
+    setValue('decodeThroughput', 2000);
+    setValue('headroomPct', 20);
+    setValue('networkBandwidthGBps', 50);
+    refresh();
+  }
+
+  document.addEventListener('DOMContentLoaded', init);
+})();
