@@ -66,7 +66,7 @@ function approx(actual, expected, eps, message) {
 {
   const hw = {
     gpuMemGB: 141, gpusPerNode: 8, nodes: 10,
-    utilization: 0.9, overheadGB: 4, maxTp: 8, maxPp: 1
+    utilization: 0.9, overheadGB: 4, maxTp: 8, maxPp: 1, maxNumSeqs: 0
   };
   const wl = { inputTokens: 2000, outputTokens: 500 };
   const llama70 = model('llama31_70b');
@@ -75,7 +75,7 @@ function approx(actual, expected, eps, message) {
   assert.strictEqual(tp8.fits, true);
   approx(tp8.gpusPerInstance, 8, 1e-9);
   approx(tp8.weightsPerGpuGB, 17.65, 0.001);
-  assert.ok(tp8.maxRequestsAvg > 1000, 'TP=8 should have a lot of KV capacity');
+  assert.ok(tp8.maxRequestsAvg > 900, 'TP=8 should have a lot of KV capacity');
 
   const tp2 = calc.evaluateParallel(llama70, hw, 2, 1, wl);
   assert.strictEqual(tp2.fits, true);
@@ -100,7 +100,7 @@ function approx(actual, expected, eps, message) {
 {
   const hw = {
     gpuMemGB: 141, gpusPerNode: 8, nodes: 10,
-    utilization: 0.9, overheadGB: 4, maxTp: 8, maxPp: 1
+    utilization: 0.9, overheadGB: 4, maxTp: 8, maxPp: 1, maxNumSeqs: 0
   };
   const wl = {
     inputTokens: 2000, outputTokens: 500, requestRate: 10,
@@ -113,7 +113,11 @@ function approx(actual, expected, eps, message) {
   approx(pd.dNeeded, 2.5, 1e-9, 'D instances');
   approx(pd.pProvisioned, 1.2, 1e-9, 'P instances with 20% headroom');
   approx(pd.dProvisioned, 3, 1e-9, 'D instances with 20% headroom');
-  approx(pd.totalGpus, 1.2 * 8 + 3 * 8, 1e-9);
+  approx(pd.pInstances, 2, 1e-9);
+  approx(pd.dInstances, 3, 1e-9);
+  approx(pd.totalGpus, 2 * 8 + 3 * 8, 1e-9);
+  assert.strictEqual(pd.pNodes, 2);
+  assert.strictEqual(pd.dNodes, 3);
   assert.strictEqual(pd.totalNodes, 5);
   approx(pd.transferMs, 13.1072, 1e-3, '2k-token KV transfer at 50 GB/s');
   assert.ok(pd.warnings.length >= 0);
@@ -129,6 +133,121 @@ function approx(actual, expected, eps, message) {
   assert.strictEqual(pd.canRatio, false);
   assert.strictEqual(pd.ratio, '—');
   assert.ok(pd.warnings.some(function (w) { return w.indexOf('实测吞吐') !== -1; }));
+}
+
+// --- KV replication / concurrency caps --------------------------------------
+{
+  const llama70 = model('llama31_70b');
+  assert.strictEqual(calc.autoKvReplication(llama70, 8), 1);
+  assert.strictEqual(calc.autoKvReplication(llama70, 16), 2);
+  assert.strictEqual(calc.autoKvReplication(model('deepseek_v3'), 8), 8);
+
+  const hw = {
+    gpuMemGB: 141, gpusPerNode: 16, nodes: 1, utilization: 0.9,
+    overheadGB: 4, maxTp: 16, maxPp: 1, maxNumSeqs: 0
+  };
+  const tp16 = calc.evaluateParallel(llama70, hw, 16, 1, { inputTokens: 2000, outputTokens: 500 });
+  assert.strictEqual(tp16.kvReplicationFactor, 2);
+
+  const hwCap = {
+    gpuMemGB: 141, gpusPerNode: 8, nodes: 10, utilization: 0.9,
+    overheadGB: 4, maxTp: 8, maxPp: 1, maxNumSeqs: 256
+  };
+  const capped = calc.evaluateParallel(llama70, hwCap, 8, 1, { inputTokens: 2000, outputTokens: 500 });
+  assert.strictEqual(capped.maxRequestsAvg, 256);
+  assert.ok(capped.maxRequestsAvgRaw > 256);
+  assert.strictEqual(capped.concurrencyCapped, true);
+
+  const manual = calc.evaluateParallel(llama70, {
+    gpuMemGB: 141, gpusPerNode: 8, nodes: 10, utilization: 0.9,
+    overheadGB: 4, weightShardFactor: 16, kvReplicationFactor: 1, maxNumSeqs: 0
+  }, 8, 1, { inputTokens: 2000, outputTokens: 500 });
+  assert.strictEqual(manual.weightShardFactor, 16);
+  assert.strictEqual(manual.kvReplicationFactor, 1);
+}
+
+// --- Little's Law ------------------------------------------------------------
+{
+  const hw = {
+    gpuMemGB: 141, gpusPerNode: 8, nodes: 10, utilization: 0.9,
+    overheadGB: 4, maxTp: 8, maxPp: 1, maxNumSeqs: 0
+  };
+  const wl = {
+    inputTokens: 2000, outputTokens: 500, requestRate: 10,
+    prefillThroughput: 20000, decodeThroughput: 2000, headroomPct: 20,
+    networkBandwidthGBps: 50, ttftMs: 600, tpotMs: 12, kvOverheadPct: 10
+  };
+  const pd = calc.computePD(model('llama31_70b'), hw, wl, { tp: 8, pp: 1 });
+  const little = calc.computeLittle(model('llama31_70b'), hw, wl, pd, { tp: 8, pp: 1 });
+  approx(little.averageLatencySec, 6.6, 1e-9);
+  approx(little.inflightRequests, 66, 1e-9);
+  approx(little.prefillInflight, 6, 1e-9);
+  approx(little.decodeInflight, 60, 1e-9);
+  approx(little.decodeKvGB, 54.0672, 1e-3);
+  assert.strictEqual(little.kvBoundDInstances, 1);
+  assert.strictEqual(little.concurrencyBoundDInstances, 1);
+  approx(little.pUtilization, 0.5, 1e-9);
+  approx(little.dUtilization, 5000 / 6000, 1e-9);
+}
+
+// --- Network / NIC / NUMA ----------------------------------------------------
+{
+  const hw = {
+    gpuMemGB: 141, gpusPerNode: 8, nodes: 10, utilization: 0.9,
+    overheadGB: 4, maxTp: 8, maxPp: 1, maxNumSeqs: 0
+  };
+  const wl = {
+    inputTokens: 2000, outputTokens: 500, requestRate: 10,
+    prefillThroughput: 20000, decodeThroughput: 2000, headroomPct: 20,
+    networkBandwidthGBps: 50, kvOverheadPct: 10
+  };
+  const pd = calc.computePD(model('llama31_70b'), hw, wl, { tp: 8, pp: 1 });
+  const shared = calc.computeNetwork(model('llama31_70b'), hw, wl, {
+    nicSpeedGbps: 400, nicEfficiencyPct: 85, nicsPerNode: 8, storeNicsPerNode: 0,
+    storeTrafficGBpsPerNode: 100, numaDomains: 2, gpusPerNuma: 4,
+    nicsPerNuma: 4, numaPenaltyPct: 10, nvlDomainGpus: 8
+  }, { tp: 8, pp: 1 }, pd);
+  approx(shared.nicGBps, 42.5, 1e-9);
+  approx(shared.totalNodeBandwidthGBps, 340, 1e-9);
+  assert.strictEqual(shared.sharedNic, true);
+  approx(shared.pdEffectiveNodeBandwidthGBps, 240, 1e-9);
+  approx(shared.instanceBandwidthAfterNumaGBps, 216, 1e-9);
+  approx(shared.kvTransferMs, 3.337, 1e-2);
+  approx(shared.pdTrafficGBps, 7.20896, 1e-5);
+  approx(shared.pdTrafficPerPNodeGBps, 3.60448, 1e-5);
+  assert.ok(shared.warnings.some(function (w) { return w.indexOf('共用 NIC') !== -1; }));
+
+  const dedicated = calc.computeNetwork(model('llama31_70b'), hw, wl, {
+    nicSpeedGbps: 400, nicEfficiencyPct: 85, nicsPerNode: 8, storeNicsPerNode: 4,
+    storeTrafficGBpsPerNode: 100, numaDomains: 2, gpusPerNuma: 4,
+    nicsPerNuma: 4, numaPenaltyPct: 10, nvlDomainGpus: 8
+  }, { tp: 8, pp: 1 }, pd);
+  assert.strictEqual(dedicated.sharedNic, false);
+  approx(dedicated.pdDedicatedNics, 4, 1e-9);
+  approx(dedicated.pdDedicatedBandwidthGBps, 170, 1e-9);
+  approx(dedicated.storeDedicatedBandwidthGBps, 170, 1e-9);
+  approx(dedicated.instanceBandwidthAfterNumaGBps, 153, 1e-9);
+  assert.ok(dedicated.warnings.every(function (w) { return w.indexOf('共用 NIC') === -1; }));
+
+  const oversubscribed = calc.computeNetwork(model('llama31_70b'), hw, wl, {
+    nicSpeedGbps: 400, nicEfficiencyPct: 85, nicsPerNode: 8, storeNicsPerNode: 4,
+    storeTrafficGBpsPerNode: 100, numaDomains: 2, gpusPerNuma: 4,
+    nicsPerNuma: 4, numaPenaltyPct: 10, nvlDomainGpus: 8, oversubscription: 2
+  }, { tp: 8, pp: 1 }, pd);
+  approx(oversubscribed.instanceBandwidthAfterNumaGBps, 76.5, 1e-9);
+}
+
+// --- Store placement / fault radius -----------------------------------------
+{
+  const placement = calc.computePlacement({
+    storeNodes: 64, blocksPerRequest: 256, localCapacityBlocks: 64, failedNodes: 1
+  });
+  assert.strictEqual(placement.localDistinct, 4);
+  approx(placement.localAffected, 4 / 64, 1e-9);
+  approx(placement.randomRemoteFraction, 63 / 64, 1e-9);
+  approx(placement.localRemoteFraction, 0.75, 1e-9);
+  assert.ok(placement.randomAffected > 0.98);
+  assert.ok(placement.randomDistinct > 62);
 }
 
 // --- config.json parser -----------------------------------------------------

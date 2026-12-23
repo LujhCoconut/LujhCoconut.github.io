@@ -77,7 +77,7 @@ export const pages = {
     <p>Small, self-contained tools for architecture, systems, and LLM serving capacity planning.</p>
     <div class="terminal-entry">
       <p><span class="terminal-tag">LLM Serving</span><strong>${link('./tools/pd-config-calculator/', 'PD / KV Cache Calculator')}</strong></p>
-      <p class="terminal-dim">KV Cache size for GQA/MLA models, TP/PP memory feasibility, P:D ratio from measured throughput, and KV transfer estimate. Runs fully in the browser.</p>
+      <p class="terminal-dim">KV Cache size for GQA/MLA models, TP/PP memory feasibility, P:D ratio, Little's Law, RDMA NIC/NUMA topology and KV Store placement/fault-radius estimates. Runs fully in the browser.</p>
     </div>
     <h2 class="terminal-section">## Fundamental Tools</h2>
     <ul class="terminal-list links">
@@ -105,7 +105,7 @@ export const pages = {
     <h2 class="terminal-section">## Small Things</h2>
     <ul class="terminal-list links">
       <li>${link('./problems.html', 'Bugs & Problems Fixed')}</li>
-      <li>${link('./tools/pd-config-calculator/', 'PD / KV Cache Calculator')} <span class="terminal-dim">— KV cache · TP/PP · P:D planning</span></li>
+      <li>${link('./tools/pd-config-calculator/', 'PD / KV Cache Calculator')} <span class="terminal-dim">— KV cache · P:D · Little's Law · NIC/NUMA · Store placement</span></li>
       <li>${link('./tools.html', 'Fundamental Tools')} <span class="terminal-dim">— Linux CLI · Vim · SSH · SCP</span></li>
       <li>${link('./draw/draw.html', '科研制图 Python 模板')}</li>
       <li>${link('./trivial_obs.html', '杂货铺')} <span class="terminal-dim">— assorted ideas and observations</span></li>

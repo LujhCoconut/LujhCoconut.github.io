@@ -9,6 +9,8 @@
     return Number.isFinite(n) ? n : fallback;
   };
 
+  let lastNetwork = null;
+
   function esc(value) {
     return String(value).replace(/[&<>"']/g, function (ch) {
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
@@ -23,12 +25,8 @@
 
   function syncArchFields() {
     const mla = get('architecture') === 'mla';
-    document.querySelectorAll('.arch-gqa').forEach(function (el) {
-      el.hidden = mla;
-    });
-    document.querySelectorAll('.arch-mla').forEach(function (el) {
-      el.hidden = !mla;
-    });
+    document.querySelectorAll('.arch-gqa').forEach(function (el) { el.hidden = mla; });
+    document.querySelectorAll('.arch-mla').forEach(function (el) { el.hidden = !mla; });
   }
 
   function readModel() {
@@ -63,7 +61,10 @@
       utilization: Math.min(1, Math.max(0.1, num('utilizationPct', 90) / 100)),
       overheadGB: Math.max(0, num('overheadGB', 4)),
       maxTp: Math.max(1, Math.floor(num('maxTp', 8))),
-      maxPp: Math.max(1, Math.floor(num('maxPp', 2)))
+      maxPp: Math.max(1, Math.floor(num('maxPp', 2))),
+      maxNumSeqs: Math.max(0, Math.floor(num('maxNumSeqs', 256))),
+      weightShardFactor: Math.max(0, num('weightShardFactor', 0)),
+      kvReplicationFactor: Math.max(0, num('kvReplicationFactor', 0))
     };
   }
 
@@ -75,7 +76,35 @@
       prefillThroughput: Math.max(0, num('prefillThroughput', 0)),
       decodeThroughput: Math.max(0, num('decodeThroughput', 0)),
       headroomPct: Math.max(0, num('headroomPct', 20)),
-      networkBandwidthGBps: Math.max(0, num('networkBandwidthGBps', 50))
+      networkBandwidthGBps: Math.max(0, num('networkBandwidthGBps', 50)),
+      ttftMs: Math.max(0, num('ttftMs', 600)),
+      tpotMs: Math.max(0.1, num('tpotMs', 12)),
+      kvOverheadPct: Math.max(0, num('kvOverheadPct', 10))
+    };
+  }
+
+  function readNetwork() {
+    return {
+      nicSpeedGbps: Math.max(1, num('nicSpeedGbps', 400)),
+      nicEfficiencyPct: Math.min(100, Math.max(1, num('nicEfficiencyPct', 85))),
+      nicsPerNode: Math.max(1, Math.floor(num('nicsPerNode', 8))),
+      storeNicsPerNode: Math.max(0, Math.floor(num('storeNicsPerNode', 0))),
+      storeTrafficGBpsPerNode: Math.max(0, num('storeTrafficGBpsPerNode', 0)),
+      oversubscription: Math.max(1, num('oversubscription', 1)),
+      numaDomains: Math.max(1, Math.floor(num('numaDomains', 2))),
+      gpusPerNuma: Math.max(1, Math.floor(num('gpusPerNuma', 4))),
+      nicsPerNuma: Math.max(0, Math.floor(num('nicsPerNuma', 4))),
+      numaPenaltyPct: Math.max(0, Math.min(90, num('numaPenaltyPct', 10))),
+      nvlDomainGpus: Math.max(1, Math.floor(num('nvlDomainGpus', 8)))
+    };
+  }
+
+  function readPlacement() {
+    return {
+      storeNodes: Math.max(1, Math.floor(num('storeNodes', 64))),
+      blocksPerRequest: Math.max(1, Math.floor(num('blocksPerRequest', 256))),
+      localCapacityBlocks: Math.max(1, Math.floor(num('localCapacityBlocks', 64))),
+      failedNodes: Math.max(0, Math.floor(num('failedNodes', 1)))
     };
   }
 
@@ -84,20 +113,46 @@
     return value.toFixed(digits === undefined ? 2 : digits).replace(/\.0+$/, '');
   }
 
+  function formatPct(value) {
+    if (value === null || value === undefined || !Number.isFinite(value)) return '—';
+    return (value * 100).toFixed(1) + '%';
+  }
+
+  function formatGBps(value) {
+    if (value === null || value === undefined || !Number.isFinite(value)) return '—';
+    return value.toFixed(1) + ' GB/s';
+  }
+
+  function warningsHtml(warnings, emptyText) {
+    const unique = [];
+    warnings.forEach(function (w) {
+      if (w && unique.indexOf(w) === -1) unique.push(w);
+    });
+    if (!unique.length) {
+      return '<div class="empty good">' + esc(emptyText || '暂无显著告警。') + '</div>';
+    }
+    return '<ul class="warning-list">' + unique.map(function (w) {
+      return '<li>' + esc(w) + '</li>';
+    }).join('') + '</ul>';
+  }
+
   function renderKV(kv, model, workload) {
     const averageTokens = workload.inputTokens + workload.outputTokens;
     const perRequest = kv.perTokenBytes * averageTokens;
     const maxContextRequest = kv.perTokenBytes * model.maxContext;
+    const overheadFactor = 1 + workload.kvOverheadPct / 100;
+    const plannedTotal = kv.totalBytes * overheadFactor;
     $('kvResult').innerHTML =
-      '<div class="metric-grid">' +
+      '<div class="metric-grid kv-grid">' +
         '<div class="metric"><span class="metric-label">KV / token</span><strong>' + esc(P.formatBytes(kv.perTokenBytes)) + '</strong></div>' +
         '<div class="metric"><span class="metric-label">KV / 序列（' + esc(kv.tokensPerSequence.toLocaleString('en-US')) + ' tokens）</span><strong>' + esc(P.formatBytes(kv.perSequenceBytes)) + '</strong></div>' +
         '<div class="metric"><span class="metric-label">总逻辑 KV（' + esc(kv.sequences.toLocaleString('en-US')) + ' 条序列）</span><strong>' + esc(P.formatBytes(kv.totalBytes)) + '</strong></div>' +
+        '<div class="metric"><span class="metric-label">含分页开销（+' + esc(workload.kvOverheadPct) + '%）</span><strong>' + esc(P.formatBytes(plannedTotal)) + '</strong></div>' +
         '<div class="metric"><span class="metric-label">平均单请求 KV（输入+输出）</span><strong>' + esc(P.formatBytes(perRequest)) + '</strong></div>' +
         '<div class="metric"><span class="metric-label">Max context 单请求 KV</span><strong>' + esc(P.formatBytes(maxContextRequest)) + '</strong></div>' +
       '</div>' +
       '<p class="formula"><span class="formula-label">公式</span><code>' + esc(kv.formula) + '</code></p>' +
-      '<p class="hint">逻辑 payload，不含权重、allocator/page padding、临时运行时 buffer；与 KVCache.AI 的计算口径类似。' +
+      '<p class="hint">逻辑 payload，不含权重、allocator/page padding、临时运行时 buffer；含开销列按上方“KV 分页/碎片开销”放大。' +
       (model.architecture === 'mla' ? ' MLA 使用压缩的 KV latent（kv_lora_rank + qk_rope_head_dim），不要套 GQA 的 2 × KV heads 公式。' : '') +
       '</p>';
   }
@@ -105,11 +160,11 @@
   function renderCandidates(rows, selected, ready) {
     const tbody = $('candidateRows');
     if (!ready) {
-      tbody.innerHTML = '<tr><td colspan="8" class="empty">请先填写总参数量（B），才能判断权重显存是否放得下。</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="9" class="empty">请先填写总参数量（B），才能判断权重显存和并发上限。</td></tr>';
       return;
     }
     if (!rows.length) {
-      tbody.innerHTML = '<tr><td colspan="8" class="empty">没有候选配置，请调整最大 TP/PP。</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="9" class="empty">没有候选配置，请调整最大 TP/PP。</td></tr>';
       return;
     }
     tbody.innerHTML = rows.map(function (row) {
@@ -123,6 +178,7 @@
         '<td>' + row.gpusPerInstance + '</td>' +
         '<td>' + row.weightsPerGpuGB.toFixed(2) + ' GB</td>' +
         '<td><span class="badge ' + fitClass + '">' + fitText + '</span></td>' +
+        '<td>' + esc(P.formatCount(row.maxRequestsAvgRaw)) + '</td>' +
         '<td>' + esc(P.formatCount(row.maxRequestsAvg)) + '</td>' +
         '<td>' + esc(P.formatCount(row.maxRequestsMaxContext)) + '</td>' +
         '<td class="note">' + esc(notes) + '</td>' +
@@ -132,23 +188,32 @@
 
   function renderSelected(selected, ready) {
     if (!ready) {
-      $('selectedResult').innerHTML = '<div class="empty">缺少模型参数量，无法判断显存。</div>';
+      $('selectedResult').innerHTML = '<div class="empty">缺少模型参数量，无法判断显存和 KV 并发容量。</div>';
       return;
     }
-    const fitLabel = selected.fits ? '显存可放下' : '显存放不下';
+    const fitLabel = selected.fits ? '权重与运行时开销可放下' : '显存放不下';
     const fitClass = selected.fits ? 'badge-fit' : 'badge-bad';
+    const seqCap = selected.maxNumSeqs > 0 ? selected.maxNumSeqs : '不限';
     $('selectedResult').innerHTML =
       '<div class="selected-head"><strong>TP=' + selected.tp + ' × PP=' + selected.pp + '</strong>' +
         '<span class="badge ' + fitClass + '">' + fitLabel + '</span></div>' +
-      '<div class="metric-grid compact">' +
+      '<div class="inline-badges">' +
+        '<span class="badge badge-neutral">权重切分因子 ' + esc(selected.weightShardFactor) + '</span>' +
+        '<span class="badge badge-neutral">每请求 KV 复制因子 ' + esc(selected.kvReplicationFactor.toFixed(2)) + '</span>' +
+        '<span class="badge badge-neutral">max_num_seqs ' + esc(seqCap) + '</span>' +
+        '<span class="badge badge-neutral">KV 分页开销 ' + esc(selected.kvOverheadPct) + '%</span>' +
+      '</div>' +
+      '<div class="metric-grid four">' +
         '<div class="metric"><span class="metric-label">实例 GPU</span><strong>' + selected.gpusPerInstance + '</strong></div>' +
         '<div class="metric"><span class="metric-label">权重 / GPU</span><strong>' + selected.weightsPerGpuGB.toFixed(2) + ' GB</strong></div>' +
         '<div class="metric"><span class="metric-label">单卡可用显存</span><strong>' + selected.usableGB.toFixed(1) + ' GB</strong></div>' +
         '<div class="metric"><span class="metric-label">KV 容量 / 实例</span><strong>' + selected.totalKvGB.toFixed(1) + ' GB</strong></div>' +
-        '<div class="metric"><span class="metric-label">最大并发（平均长度）</span><strong>' + esc(P.formatCount(selected.maxRequestsAvg)) + '</strong></div>' +
-        '<div class="metric"><span class="metric-label">最大并发（max context）</span><strong>' + esc(P.formatCount(selected.maxRequestsMaxContext)) + '</strong></div>' +
+        '<div class="metric"><span class="metric-label">KV 容量上限（平均长度）</span><strong>' + esc(P.formatCount(selected.maxRequestsAvgRaw)) + '</strong></div>' +
+        '<div class="metric"><span class="metric-label">有效并发（平均长度）</span><strong>' + esc(P.formatCount(selected.maxRequestsAvg)) + '</strong></div>' +
+        '<div class="metric"><span class="metric-label">KV 容量上限（max ctx）</span><strong>' + esc(P.formatCount(selected.maxRequestsMaxContextRaw)) + '</strong></div>' +
+        '<div class="metric"><span class="metric-label">有效并发（max ctx）</span><strong>' + esc(P.formatCount(selected.maxRequestsMaxContext)) + '</strong></div>' +
       '</div>' +
-      '<p class="hint">“可放下”只检查权重 + 运行时开销 + KV 预算；最终还要看目标并发、batch、prefix 命中率和 vLLM 实测。</p>';
+      '<p class="hint">“可放下”只检查权重 + 运行时/激活预留；有效并发是 KV 容量上限与 max_num_seqs 的较小值。真实性能还取决于 batch、prefix 命中率、通信和 SLO。</p>';
   }
 
   function renderPD(pd, model, ready) {
@@ -159,19 +224,19 @@
       allocation = '<div class="empty">填写“平均请求速率 R”后，这里给出 P/D 实例数、GPU 和节点估算。</div>';
     } else {
       allocation =
-        '<div class="metric-grid compact">' +
-          '<div class="metric"><span class="metric-label">P 实例需求（不含冗余）</span><strong>' + formatNum(p.pNeeded) + '</strong></div>' +
-          '<div class="metric"><span class="metric-label">D 实例需求（不含冗余）</span><strong>' + formatNum(p.dNeeded) + '</strong></div>' +
-          '<div class="metric"><span class="metric-label">P 实例（含冗余）</span><strong>' + formatNum(p.pProvisioned) + '</strong></div>' +
-          '<div class="metric"><span class="metric-label">D 实例（含冗余）</span><strong>' + formatNum(p.dProvisioned) + '</strong></div>' +
-          '<div class="metric"><span class="metric-label">所需 GPU</span><strong>' + formatNum(p.totalGpus, 1) + '</strong></div>' +
-          '<div class="metric"><span class="metric-label">所需节点（向上取整）</span><strong>' + (p.totalNodes === null ? '—' : p.totalNodes) + '</strong></div>' +
+        '<div class="metric-grid four">' +
+          '<div class="metric"><span class="metric-label">P 需求（不含冗余）</span><strong>' + formatNum(p.pNeeded) + '</strong></div>' +
+          '<div class="metric"><span class="metric-label">D 需求（不含冗余）</span><strong>' + formatNum(p.dNeeded) + '</strong></div>' +
+          '<div class="metric"><span class="metric-label">P 实例（含冗余，取整）</span><strong>' + p.pInstances + '</strong></div>' +
+          '<div class="metric"><span class="metric-label">D 实例（含冗余，取整）</span><strong>' + p.dInstances + '</strong></div>' +
+          '<div class="metric"><span class="metric-label">P 节点</span><strong>' + (p.pNodes === null ? '—' : p.pNodes) + '</strong></div>' +
+          '<div class="metric"><span class="metric-label">D 节点</span><strong>' + (p.dNodes === null ? '—' : p.dNodes) + '</strong></div>' +
+          '<div class="metric"><span class="metric-label">GPU 总数</span><strong>' + formatNum(p.totalGpus, 1) + '</strong></div>' +
+          '<div class="metric"><span class="metric-label">节点总数</span><strong>' + (p.totalNodes === null ? '—' : p.totalNodes) + '</strong></div>' +
         '</div>';
     }
 
-    const transfer = p.transferMs === null
-      ? '—'
-      : p.transferMs.toFixed(1) + ' ms';
+    const transfer = p.transferMs === null ? '—' : p.transferMs.toFixed(1) + ' ms';
     const prefill = p.prefillMs === null ? '—' : p.prefillMs.toFixed(1) + ' ms';
     const transferRatio = p.transferRatio === null ? '—' : (p.transferRatio * 100).toFixed(1) + '%';
 
@@ -187,22 +252,128 @@
         '<div class="metric"><span class="metric-label">估算 prefill 时间（单实例）</span><strong>' + esc(prefill) + '</strong></div>' +
         '<div class="metric"><span class="metric-label">KV transfer / prefill</span><strong>' + esc(transferRatio) + '</strong></div>' +
       '</div>' +
-      '<p class="hint">余量按需求 × (1 + 额外余量%) 计算；实例数可超过 1 的小数，实际部署要向上取整并预留故障容量。' +
+      '<p class="hint">余量按需求 × (1 + 额外余量%) 计算；实例数和节点数向上取整。P/D 节点按角色分别计算、未假设混部；若混部可减少节点但会增加故障域耦合。' +
       '这里假设 P/D 使用同一实例并行配置（例如 MooncakeConnector 当前常见约束）；若 P/D 异构，需要分别计算并使用各自实测吞吐。</p>';
   }
 
-  function renderWarnings(warnings) {
-    const unique = [];
-    warnings.forEach(function (w) {
-      if (w && unique.indexOf(w) === -1) unique.push(w);
-    });
-    if (!unique.length) {
-      $('warningList').innerHTML = '<div class="empty good">暂无显著告警。上线前仍请用真实压测确认。</div>';
+  function renderLittle(little, ready) {
+    if (!ready) {
+      $('littleResult').innerHTML = '<div class="empty">请先补全模型参数量，再计算 Little\'s Law 的 KV 容量闭环。</div>';
+      $('littleWarnings').innerHTML = '';
       return;
     }
-    $('warningList').innerHTML = '<ul class="warning-list">' + unique.map(function (w) {
-      return '<li>' + esc(w) + '</li>';
-    }).join('') + '</ul>';
+    const utilText = (little.pUtilization === null ? '—' : formatPct(little.pUtilization)) + ' / ' +
+      (little.dUtilization === null ? '—' : formatPct(little.dUtilization));
+    $('littleResult').innerHTML =
+      '<div class="metric-grid four">' +
+        '<div class="metric"><span class="metric-label">平均端到端延迟 W</span><strong>' + little.averageLatencySec.toFixed(2) + ' s</strong></div>' +
+        '<div class="metric"><span class="metric-label">在途请求 L = R × W</span><strong>' + formatNum(little.inflightRequests, 1) + '</strong></div>' +
+        '<div class="metric"><span class="metric-label">Prefill 在途请求</span><strong>' + formatNum(little.prefillInflight, 1) + '</strong></div>' +
+        '<div class="metric"><span class="metric-label">Decode 在途序列</span><strong>' + formatNum(little.decodeInflight, 1) + '</strong></div>' +
+        '<div class="metric"><span class="metric-label">解码 KV 需求（完整上下文）</span><strong>' + little.decodeKvGB.toFixed(1) + ' GB</strong></div>' +
+        '<div class="metric"><span class="metric-label">KV-bound D 实例数</span><strong>' + (little.kvBoundDInstances === null ? '—' : little.kvBoundDInstances) + '</strong></div>' +
+        '<div class="metric"><span class="metric-label">并发-bound D 实例数</span><strong>' + (little.concurrencyBoundDInstances === null ? '—' : little.concurrencyBoundDInstances) + '</strong></div>' +
+        '<div class="metric"><span class="metric-label">P / D 池利用率</span><strong>' + esc(utilText) + '</strong></div>' +
+      '</div>' +
+      '<p class="hint">KV 需求按完整上下文 <code>I + O</code> 保守估算；W 是无排队理想值。P/D 利用率按上方已取整的含冗余实例数计算；如果 queueing 或长尾明显，实际 L 会更高。</p>';
+    $('littleWarnings').innerHTML = warningsHtml(little.warnings, 'Little\'s Law 视角暂无显著告警。');
+  }
+
+  function topologySvg(net, selected, pd) {
+    const pNodes = pd && pd.pNodes ? pd.pNodes : 1;
+    const dNodes = pd && pd.dNodes ? pd.dNodes : 1;
+    const sharedText = net.sharedNic ? 'PD + Store share NICs' : 'PD / Store NICs isolated';
+    const storeNics = net.storeNicsPerNode;
+    const storeLine = net.sharedNic
+      ? 'No dedicated Store NIC'
+      : 'Store NIC x' + storeNics + ' · ' + net.storeDedicatedBandwidthGBps.toFixed(1) + ' GB/s';
+    const storeTrafficLine = 'Store traffic ' + net.storeTrafficGBpsPerNode.toFixed(1) + ' GB/s';
+    return '<svg class="topology-svg" viewBox="0 0 1000 300" role="img" aria-label="Prefill 与 Decode 节点经 RDMA fabric 连接，Mooncake Store 使用单独或共享 NIC">' +
+      '<defs><marker id="topoArrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#8f8270"></path></marker></defs>' +
+      '<rect class="topo-node topo-node-pd" x="25" y="25" width="260" height="160" rx="16"></rect>' +
+      '<text class="topo-title" x="45" y="52">Prefill nodes ×' + pNodes + '</text>' +
+      '<text class="topo-text" x="45" y="78">GPU ×' + selected.gpusPerInstance + ' · TP' + selected.tp + ' × PP' + selected.pp + '</text>' +
+      '<text class="topo-text" x="45" y="101">PD NIC ×' + net.pdDedicatedNics + ' · Store NIC ×' + storeNics + '</text>' +
+      '<text class="topo-text" x="45" y="124">NUMA ' + net.numaDomains + ' × ' + net.gpusPerNuma + ' GPU · ' + net.nicsPerNuma + ' NIC/domain</text>' +
+      '<text class="topo-text" x="45" y="147">' + (net.numaSpans ? 'NUMA penalty applied' : 'Single NUMA domain') + '</text>' +
+      '<text class="topo-small" x="45" y="170">' + sharedText + '</text>' +
+      '<rect class="topo-node topo-node-pd" x="715" y="25" width="260" height="160" rx="16"></rect>' +
+      '<text class="topo-title" x="735" y="52">Decode nodes ×' + dNodes + '</text>' +
+      '<text class="topo-text" x="735" y="78">GPU ×' + selected.gpusPerInstance + ' · TP' + selected.tp + ' × PP' + selected.pp + '</text>' +
+      '<text class="topo-text" x="735" y="101">PD NIC ×' + net.pdDedicatedNics + ' · Store NIC ×' + storeNics + '</text>' +
+      '<text class="topo-text" x="735" y="124">NUMA ' + net.numaDomains + ' × ' + net.gpusPerNuma + ' GPU · ' + net.nicsPerNuma + ' NIC/domain</text>' +
+      '<text class="topo-text" x="735" y="147">' + (net.nvlSpan ? 'TP crosses NVLink domain' : 'TP inside NVLink domain') + '</text>' +
+      '<text class="topo-small" x="735" y="170">KV transfer ≈ ' + (net.kvTransferMs === null ? '—' : net.kvTransferMs.toFixed(1) + ' ms') + '</text>' +
+      '<rect class="topo-fabric" x="350" y="55" width="300" height="95" rx="30"></rect>' +
+      '<text class="topo-title" text-anchor="middle" x="500" y="82">RDMA fabric</text>' +
+      '<text class="topo-text" text-anchor="middle" x="500" y="105">per node ' + net.totalNodeBandwidthGBps.toFixed(1) + ' GB/s · oversub ' + net.fabricOversubscription.toFixed(2) + 'x</text>' +
+      '<text class="topo-text" text-anchor="middle" x="500" y="128">instance effective ' + net.instanceBandwidthAfterNumaGBps.toFixed(1) + ' GB/s</text>' +
+      '<path class="topo-line-strong" d="M 285 95 L 350 95" marker-end="url(#topoArrow)"></path>' +
+      '<path class="topo-line-strong" d="M 650 95 L 715 95" marker-end="url(#topoArrow)"></path>' +
+      '<rect class="topo-store" x="350" y="210" width="300" height="70" rx="16"></rect>' +
+      '<text class="topo-title" text-anchor="middle" x="500" y="236">Mooncake Store plane</text>' +
+      '<text class="topo-text" text-anchor="middle" x="500" y="257">' + storeLine + '</text>' +
+      '<text class="topo-small" text-anchor="middle" x="500" y="273">' + storeTrafficLine + '</text>' +
+      '<path class="topo-line" stroke-dasharray="4 5" d="M 155 185 L 155 203 L 365 210" marker-end="url(#topoArrow)"></path>' +
+      '<path class="topo-line" stroke-dasharray="4 5" d="M 845 185 L 845 203 L 635 210" marker-end="url(#topoArrow)"></path>' +
+    '</svg>';
+  }
+
+  function renderNetwork(net, selected, pd) {
+    const sharedBadge = net.sharedNic
+      ? '<span class="badge badge-bad">PD / Store 共享 NIC</span>'
+      : '<span class="badge badge-fit">PD / Store 独立 NIC</span>';
+    const topologyBadges =
+      '<span class="badge badge-neutral">NIC ' + esc(net.nicSpeedGbps) + ' Gb/s × ' + esc(net.nicEfficiencyPct) + '%</span>' +
+      '<span class="badge badge-neutral">PD NIC ' + net.pdDedicatedNics + '</span>' +
+      '<span class="badge badge-neutral">Store NIC ' + net.storeNicsPerNode + '</span>' +
+      (net.numaSpans ? '<span class="badge badge-bad">跨 NUMA</span>' : '<span class="badge badge-fit">实例在单个 NUMA 域内</span>') +
+      (net.nvlSpan ? '<span class="badge badge-bad">TP 跨 NVLink 域</span>' : '<span class="badge badge-neutral">TP 在 NVLink 域内</span>');
+    const utilText = formatPct(net.pdTrafficUtilization) + ' / ' + formatPct(net.storeTrafficUtilization);
+    $('networkResult').innerHTML =
+      '<div class="inline-badges">' + sharedBadge + topologyBadges + '</div>' +
+      '<div class="metric-grid four">' +
+        '<div class="metric"><span class="metric-label">单 NIC 有效带宽</span><strong>' + net.nicGBps.toFixed(1) + ' GB/s</strong></div>' +
+        '<div class="metric"><span class="metric-label">单节点 NIC 总带宽</span><strong>' + net.totalNodeBandwidthGBps.toFixed(1) + ' GB/s</strong></div>' +
+        '<div class="metric"><span class="metric-label">PD 可用带宽 / 节点</span><strong>' + net.pdEffectiveNodeBandwidthGBps.toFixed(1) + ' GB/s</strong></div>' +
+        '<div class="metric"><span class="metric-label">Store 专用带宽 / 节点</span><strong>' + net.storeDedicatedBandwidthGBps.toFixed(1) + ' GB/s</strong></div>' +
+        '<div class="metric"><span class="metric-label">PD 带宽 / GPU</span><strong>' + net.pdPerGpuBandwidthGBps.toFixed(1) + ' GB/s</strong></div>' +
+        '<div class="metric"><span class="metric-label">实例有效带宽（NUMA/收敛后）</span><strong>' + net.instanceBandwidthAfterNumaGBps.toFixed(1) + ' GB/s</strong></div>' +
+        '<div class="metric"><span class="metric-label">平均 prompt KV transfer</span><strong>' + (net.kvTransferMs === null ? '—' : net.kvTransferMs.toFixed(1) + ' ms') + '</strong></div>' +
+        '<div class="metric"><span class="metric-label">PD / Store 流量利用率</span><strong>' + esc(utilText) + '</strong></div>' +
+      '</div>' +
+      '<p class="hint">' +
+        'PD 流量 / P 节点：' + (net.pdTrafficPerPNodeGBps === null ? '—' : net.pdTrafficPerPNodeGBps.toFixed(1) + ' GB/s') +
+        ' · Store 流量 / 节点：' + net.storeTrafficGBpsPerNode.toFixed(1) + ' GB/s。' +
+        (net.sharedNic
+          ? '当前共享 NIC，PD 带宽按“总带宽 − Store 流量”保守估计；独立 NIC 可切断带宽竞争。'
+          : '当前 PD / Store 使用独立 NIC，Store 流量不扣减 PD 的专用带宽；仍需关注上层 fabric 竞争和软件 Transfer Engine 隔离。') +
+      '</p>';
+    $('networkWarnings').innerHTML = warningsHtml(net.warnings, '网络口径暂无显著告警。');
+    $('networkApplyHint').textContent = '拓扑有效实例带宽：' + net.instanceBandwidthAfterNumaGBps.toFixed(1) + ' GB/s';
+    $('networkDiagram').innerHTML = topologySvg(net, selected, pd);
+  }
+
+  function renderPlacement(placement) {
+    $('placementRows').innerHTML =
+      '<tr><td>随机</td><td>' + placement.randomDistinct.toFixed(1) + '</td><td>' + formatPct(placement.randomAffected) + '</td><td>' + formatPct(placement.randomRemoteFraction) + '</td></tr>' +
+      '<tr><td>Local-first 确定性溢出</td><td>' + placement.localDistinct + '</td><td>' + formatPct(placement.localAffected) + '</td><td>' + formatPct(placement.localRemoteFraction) + '</td></tr>';
+    $('placementResult').innerHTML =
+      '<div class="inline-badges">' +
+        '<span class="badge badge-neutral">单副本近似</span>' +
+        '<span class="badge badge-neutral">N=' + placement.storeNodes + '</span>' +
+        '<span class="badge badge-neutral">B=' + placement.blocksPerRequest + '</span>' +
+        '<span class="badge badge-neutral">C=' + placement.localCapacityBlocks + '</span>' +
+        '<span class="badge badge-neutral">k=' + placement.failedNodes + '</span>' +
+      '</div>' +
+      '<p class="hint">随机策略的“命中节点数”按期望计算；“失效节点下受影响请求”是某个请求至少有一块落在失效节点上的概率。' +
+      'local-first 的结果是近似：命中节点数 ≈ ceil(B/C)，受影响比例 ≈ 命中节点数 × k / N。' +
+      '实际生产还需要考虑多副本、写入并发和 Store 容量竞争；多副本会降低单节点失效影响，但增加网络和容量压力。</p>';
+    $('placementWarnings').innerHTML = warningsHtml(placement.warnings, '放置模型暂无显著告警。');
+  }
+
+  function renderWarnings(warnings) {
+    $('warningList').innerHTML = warningsHtml(warnings, '暂无显著告警。上线前仍请用真实压测确认。');
   }
 
   function refresh() {
@@ -228,23 +399,33 @@
 
     renderKV(kv, model, workload);
 
+    const pd = P.computePD(model, hardware, workload, selected);
     if (ready) {
       const rows = P.enumerateParallelConfigs(model, hardware, workload, {
         maxTp: hardware.maxTp,
         maxPp: hardware.maxPp
       });
-      const pd = P.computePD(model, hardware, workload, selected);
       renderCandidates(rows, selected, true);
       renderSelected(pd.selected, true);
       renderPD(pd, model, true);
       warnings.push.apply(warnings, pd.warnings);
+      const little = P.computeLittle(model, hardware, workload, pd, selected);
+      renderLittle(little, true);
     } else {
       renderCandidates([], selected, false);
       renderSelected(null, false);
-      const pd = P.computePD(model, hardware, workload, selected);
       renderPD(pd, model, false);
+      renderLittle(null, false);
       warnings.push.apply(warnings, pd.warnings);
     }
+
+    const network = P.computeNetwork(model, hardware, workload, readNetwork(), selected, pd);
+    lastNetwork = network;
+    renderNetwork(network, pd.selected, pd);
+
+    const placement = P.computePlacement(readPlacement());
+    renderPlacement(placement);
+
     renderWarnings(warnings);
   }
 
@@ -312,8 +493,7 @@
     reader.readAsText(file);
   }
 
-  function loadExample() {
-    applyPreset('llama31_70b');
+  function setExampleValues() {
     setValue('gpuPreset', 'h200');
     setValue('gpuMemGB', 141);
     setValue('gpusPerNode', 8);
@@ -322,6 +502,9 @@
     setValue('overheadGB', 4);
     setValue('maxTp', 8);
     setValue('maxPp', 2);
+    setValue('maxNumSeqs', 256);
+    setValue('weightShardFactor', 0);
+    setValue('kvReplicationFactor', 0);
     setValue('tp', 8);
     setValue('pp', 1);
     setValue('inputTokens', 2000);
@@ -331,6 +514,29 @@
     setValue('decodeThroughput', 2000);
     setValue('headroomPct', 20);
     setValue('networkBandwidthGBps', 50);
+    setValue('kvOverheadPct', 10);
+    setValue('ttftMs', 600);
+    setValue('tpotMs', 12);
+    setValue('nicSpeedGbps', 400);
+    setValue('nicEfficiencyPct', 85);
+    setValue('nicsPerNode', 8);
+    setValue('storeNicsPerNode', 4);
+    setValue('storeTrafficGBpsPerNode', 50);
+    setValue('oversubscription', 1);
+    setValue('numaDomains', 2);
+    setValue('gpusPerNuma', 4);
+    setValue('nicsPerNuma', 4);
+    setValue('numaPenaltyPct', 10);
+    setValue('nvlDomainGpus', 8);
+    setValue('storeNodes', 64);
+    setValue('blocksPerRequest', 256);
+    setValue('localCapacityBlocks', 64);
+    setValue('failedNodes', 1);
+  }
+
+  function loadExample() {
+    applyPreset('llama31_70b');
+    setExampleValues();
     $('configStatus').innerHTML = '<span class="status-ok">已加载示例：Llama-3.1-70B / 8×H200 / 10 节点 / 示例吞吐（请替换成压测值）</span>';
     refresh();
   }
@@ -364,6 +570,12 @@
       if (file) applyConfigFile(file);
     });
     $('loadExample').addEventListener('click', loadExample);
+    $('applyNetworkBandwidth').addEventListener('click', function () {
+      if (lastNetwork && lastNetwork.instanceBandwidthAfterNumaGBps > 0) {
+        setValue('networkBandwidthGBps', lastNetwork.instanceBandwidthAfterNumaGBps.toFixed(2));
+        refresh();
+      }
+    });
     $('candidateRows').addEventListener('click', function (evt) {
       const row = evt.target.closest('tr[data-tp]');
       if (!row) return;
@@ -387,25 +599,9 @@
       el.addEventListener('change', refresh);
     });
 
-    // Default view: a concrete, editable example.
     $('gpuPreset').value = 'h200';
     applyPreset('llama31_70b');
-    setValue('gpuMemGB', 141);
-    setValue('gpusPerNode', 8);
-    setValue('nodes', 10);
-    setValue('utilizationPct', 90);
-    setValue('overheadGB', 4);
-    setValue('maxTp', 8);
-    setValue('maxPp', 2);
-    setValue('tp', 8);
-    setValue('pp', 1);
-    setValue('inputTokens', 2000);
-    setValue('outputTokens', 500);
-    setValue('requestRate', 10);
-    setValue('prefillThroughput', 20000);
-    setValue('decodeThroughput', 2000);
-    setValue('headroomPct', 20);
-    setValue('networkBandwidthGBps', 50);
+    setExampleValues();
     refresh();
   }
 

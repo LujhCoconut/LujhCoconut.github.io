@@ -232,7 +232,10 @@
       prefillThroughput: Math.max(0, numberOr(w.prefillThroughput, 0)),
       decodeThroughput: Math.max(0, numberOr(w.decodeThroughput, 0)),
       headroomPct: Math.max(0, numberOr(w.headroomPct, 20)),
-      networkBandwidthGBps: Math.max(0, numberOr(w.networkBandwidthGBps, 50))
+      networkBandwidthGBps: Math.max(0, numberOr(w.networkBandwidthGBps, 50)),
+      ttftMs: Math.max(0, numberOr(w.ttftMs, 600)),
+      tpotMs: Math.max(0.1, numberOr(w.tpotMs, 12)),
+      kvOverheadPct: Math.max(0, numberOr(w.kvOverheadPct, 10))
     };
   }
 
@@ -245,8 +248,18 @@
       utilization: Math.min(1, Math.max(0.1, numberOr(h.utilization, 0.9))),
       overheadGB: Math.max(0, numberOr(h.overheadGB, 4)),
       maxTp: Math.max(1, Math.floor(numberOr(h.maxTp, 8))),
-      maxPp: Math.max(1, Math.floor(numberOr(h.maxPp, 2)))
+      maxPp: Math.max(1, Math.floor(numberOr(h.maxPp, 2))),
+      maxNumSeqs: Math.max(0, Math.floor(numberOr(h.maxNumSeqs, 256))),
+      weightShardFactor: Math.max(0, numberOr(h.weightShardFactor, 0)),
+      kvReplicationFactor: Math.max(0, numberOr(h.kvReplicationFactor, 0))
     };
+  }
+
+  function autoKvReplication(model, tp) {
+    const m = normalizeModel(model);
+    const t = Math.max(1, Math.floor(numberOr(tp, 1)));
+    if (m.architecture === 'mla') return t;
+    return Math.max(1, t / Math.max(1, m.kvHeads));
   }
 
   function evaluateParallel(model, hardware, tp, pp, workload) {
@@ -257,25 +270,39 @@
     const p = Math.max(1, Math.floor(numberOr(pp, 1)));
     const gpus = t * p;
     const totalWeightsGB = weightsBytes(m) / GB;
-    const weightsPerGpuGB = totalWeightsGB / gpus;
+    const weightShardFactor = h.weightShardFactor > 0
+      ? Math.max(1, h.weightShardFactor)
+      : gpus;
+    const weightsPerGpuGB = totalWeightsGB / weightShardFactor;
     const usableGB = h.gpuMemGB * h.utilization;
     const freePerGpuGB = usableGB - weightsPerGpuGB - h.overheadGB;
     const totalKvGB = Math.max(0, freePerGpuGB) * gpus;
     const kv = kvPerToken(m);
+    const kvOverheadFactor = 1 + w.kvOverheadPct / 100;
+    const kvReplicationFactor = h.kvReplicationFactor > 0
+      ? Math.max(1, h.kvReplicationFactor)
+      : autoKvReplication(m, t);
     const avgTokens = w.inputTokens + w.outputTokens;
-    const maxRequestsAvg = kv.bytes > 0 && avgTokens > 0
-      ? (totalKvGB * GB) / (kv.bytes * avgTokens)
+    const kvPerRequestTokenBytes = kv.bytes * kvReplicationFactor * kvOverheadFactor;
+    const maxRequestsAvgRaw = kvPerRequestTokenBytes > 0 && avgTokens > 0
+      ? (totalKvGB * GB) / (kvPerRequestTokenBytes * avgTokens)
       : null;
-    const maxRequestsMax = kv.bytes > 0
-      ? (totalKvGB * GB) / (kv.bytes * m.maxContext)
+    const maxRequestsMaxRaw = kvPerRequestTokenBytes > 0
+      ? (totalKvGB * GB) / (kvPerRequestTokenBytes * m.maxContext)
       : null;
+    const seqCap = h.maxNumSeqs > 0 ? h.maxNumSeqs : Infinity;
+    const maxRequestsAvg = maxRequestsAvgRaw === null ? null : Math.min(maxRequestsAvgRaw, seqCap);
+    const maxRequestsMax = maxRequestsMaxRaw === null ? null : Math.min(maxRequestsMaxRaw, seqCap);
     const warnings = [];
 
     if (m.architecture !== 'mla' && t > m.kvHeads) {
-      warnings.push('TP 大于 KV head 数，KV 可能被复制，工具会低估显存占用。');
+      warnings.push('TP 大于 KV head 数：KV 需要复制，自动按 ×' + kvReplicationFactor.toFixed(2) + ' 计入每请求显存。');
     }
     if (t > 1 && m.heads % t !== 0) {
       warnings.push('TP 不整除 attention heads，需确认框架是否支持。');
+    }
+    if (m.architecture !== 'mla' && t > 1 && t <= m.kvHeads && m.kvHeads % t !== 0) {
+      warnings.push('TP 不整除 KV heads，KV head 的复制/填充方式会显著影响显存。');
     }
     if (p > 1 && m.layers % p !== 0) {
       warnings.push('PP 不整除层数，需确认框架是否支持。');
@@ -287,10 +314,19 @@
       warnings.push('单实例跨节点；TP 应尽量留在 NVLink 域内，跨节点 PP 需评估通信。');
     }
     if (m.moe) {
-      warnings.push('MoE 模型通常需要 EP/DP-attention，本工具按 TP×PP 均匀切分做容量估算，不替代 EP/EPLB 规划。');
+      warnings.push('MoE 模型通常需要 EP/DP-attention；自动模式仍按 TP×PP 均匀切权重，仅作容量近似。请用高级“权重切分因子 / KV 复制因子”覆盖。');
     }
     if (m.architecture === 'mla') {
-      warnings.push('MLA 的 KV 常通过 attention DP/EP 并行，这里按 TP×PP 均匀切分只是近似。');
+      warnings.push('MLA 自动假设 KV latent 在 TP 间复制（复制因子=' + kvReplicationFactor + '）；若使用 attention DP/EP，请用高级 KV 复制因子覆盖。');
+    }
+    if (h.weightShardFactor > 0) {
+      warnings.push('已使用手动“权重切分因子”= ' + weightShardFactor + '（自动值为 TP×PP=' + gpus + '）。');
+    }
+    if (h.kvReplicationFactor > 0) {
+      warnings.push('已使用手动“KV 复制因子”= ' + kvReplicationFactor + '。');
+    }
+    if (weightShardFactor > gpus) {
+      warnings.push('权重切分因子大于本实例 GPU 数，请确认口径是否一致。');
     }
     if (freePerGpuGB < 0) {
       warnings.push('当前 TP/PP 下，权重加运行时开销已经超过单卡显存预算。');
@@ -303,12 +339,20 @@
       nodesPerInstance: gpus / h.gpusPerNode,
       weightsTotalGB: totalWeightsGB,
       weightsPerGpuGB: weightsPerGpuGB,
+      weightShardFactor: weightShardFactor,
       usableGB: usableGB,
       freePerGpuGB: freePerGpuGB,
       totalKvGB: totalKvGB,
+      kvReplicationFactor: kvReplicationFactor,
+      kvOverheadPct: w.kvOverheadPct,
+      kvPerRequestTokenBytes: kvPerRequestTokenBytes,
+      maxNumSeqs: h.maxNumSeqs,
       fits: freePerGpuGB >= 0,
+      maxRequestsAvgRaw: maxRequestsAvgRaw,
       maxRequestsAvg: maxRequestsAvg,
+      maxRequestsMaxContextRaw: maxRequestsMaxRaw,
       maxRequestsMaxContext: maxRequestsMax,
+      concurrencyCapped: maxRequestsAvgRaw !== null && maxRequestsAvgRaw > seqCap,
       warnings: warnings,
       kvBytesPerToken: kv.bytes
     };
@@ -345,6 +389,11 @@
     return (100 * p / total).toFixed(1) + '% : ' + (100 * d / total).toFixed(1) + '%';
   }
 
+  function nodesForInstances(instances, gpusPerInstance, gpusPerNode) {
+    if (instances === null || instances === undefined) return null;
+    return Math.ceil(instances * gpusPerInstance / Math.max(1, gpusPerNode));
+  }
+
   function computePD(model, hardware, workload, selected) {
     const m = normalizeModel(model);
     const h = normalizeHardware(hardware);
@@ -360,10 +409,14 @@
     const dNeeded = canRatio && w.requestRate > 0 ? w.requestRate * w.outputTokens / w.decodeThroughput : null;
     const pProvisioned = pNeeded === null ? null : pNeeded * factor;
     const dProvisioned = dNeeded === null ? null : dNeeded * factor;
-    const pGpus = pProvisioned === null ? null : pProvisioned * sel.gpusPerInstance;
-    const dGpus = dProvisioned === null ? null : dProvisioned * sel.gpusPerInstance;
+    const pInstances = pProvisioned === null ? null : Math.ceil(pProvisioned);
+    const dInstances = dProvisioned === null ? null : Math.ceil(dProvisioned);
+    const pGpus = pInstances === null ? null : pInstances * sel.gpusPerInstance;
+    const dGpus = dInstances === null ? null : dInstances * sel.gpusPerInstance;
     const totalGpus = pGpus === null ? null : pGpus + dGpus;
-    const totalNodes = totalGpus === null ? null : Math.ceil(totalGpus / h.gpusPerNode);
+    const pNodes = nodesForInstances(pInstances, sel.gpusPerInstance, h.gpusPerNode);
+    const dNodes = nodesForInstances(dInstances, sel.gpusPerInstance, h.gpusPerNode);
+    const totalNodes = pNodes === null ? null : pNodes + dNodes;
     const transferBytes = kv.bytes * w.inputTokens;
     const transferMs = w.networkBandwidthGBps > 0
       ? transferBytes / (w.networkBandwidthGBps * GB) * 1000
@@ -396,14 +449,264 @@
       dNeeded: dNeeded,
       pProvisioned: pProvisioned,
       dProvisioned: dProvisioned,
+      pInstances: pInstances,
+      dInstances: dInstances,
       pGpus: pGpus,
       dGpus: dGpus,
       totalGpus: totalGpus,
+      pNodes: pNodes,
+      dNodes: dNodes,
       totalNodes: totalNodes,
       transferBytes: transferBytes,
       transferMs: transferMs,
       prefillMs: prefillMs,
       transferRatio: transferRatio,
+      warnings: warnings
+    };
+  }
+
+  function normalizeNetwork(input) {
+    const n = input || {};
+    const nicsPerNode = Math.max(1, Math.floor(numberOr(n.nicsPerNode, 8)));
+    const storeNicsPerNode = Math.min(nicsPerNode, Math.max(0, Math.floor(numberOr(n.storeNicsPerNode, 0))));
+    return {
+      nicSpeedGbps: Math.max(1, numberOr(n.nicSpeedGbps, 400)),
+      nicEfficiencyPct: Math.min(100, Math.max(1, numberOr(n.nicEfficiencyPct, 85))),
+      nicsPerNode: nicsPerNode,
+      storeNicsPerNode: storeNicsPerNode,
+      pdNicsPerNode: nicsPerNode - storeNicsPerNode,
+      storeTrafficGBpsPerNode: Math.max(0, numberOr(n.storeTrafficGBpsPerNode, 0)),
+      numaDomains: Math.max(1, Math.floor(numberOr(n.numaDomains, 2))),
+      gpusPerNuma: Math.max(1, Math.floor(numberOr(n.gpusPerNuma, 4))),
+      nicsPerNuma: Math.max(0, Math.floor(numberOr(n.nicsPerNuma, 4))),
+      numaPenaltyPct: Math.min(90, Math.max(0, numberOr(n.numaPenaltyPct, 10))),
+      nvlDomainGpus: Math.max(1, Math.floor(numberOr(n.nvlDomainGpus, 8))),
+      oversubscription: Math.max(1, numberOr(n.oversubscription, 1))
+    };
+  }
+
+  function computeNetwork(model, hardware, workload, network, selected, pd) {
+    const m = normalizeModel(model);
+    const h = normalizeHardware(hardware);
+    const w = normalizeWorkload(workload);
+    const n = normalizeNetwork(network);
+    const sel = (pd && pd.selected) ? pd.selected : evaluateParallel(m, h, selected && selected.tp, selected && selected.pp, w);
+    const kv = kvPerToken(m);
+    const kvOverheadFactor = 1 + w.kvOverheadPct / 100;
+    const nicGBps = n.nicSpeedGbps / 8 * (n.nicEfficiencyPct / 100);
+    const totalNodeBandwidthGBps = n.nicsPerNode * nicGBps;
+    const pdDedicatedBandwidthGBps = n.pdNicsPerNode * nicGBps;
+    const storeDedicatedBandwidthGBps = n.storeNicsPerNode * nicGBps;
+    const sharedNic = n.storeNicsPerNode === 0;
+    const pdTrafficGBps = w.requestRate > 0
+      ? w.requestRate * w.inputTokens * kv.bytes * kvOverheadFactor / GB
+      : 0;
+    const pNodes = pd && pd.pNodes ? pd.pNodes : null;
+    const pdTrafficPerPNodeGBps = pNodes ? pdTrafficGBps / pNodes : null;
+    let pdEffectiveNodeBandwidthGBps;
+    let storeEffectiveNodeBandwidthGBps;
+    const warnings = [];
+
+    if (sharedNic) {
+      pdEffectiveNodeBandwidthGBps = Math.max(0, totalNodeBandwidthGBps - n.storeTrafficGBpsPerNode);
+      storeEffectiveNodeBandwidthGBps = totalNodeBandwidthGBps;
+    } else {
+      pdEffectiveNodeBandwidthGBps = pdDedicatedBandwidthGBps;
+      storeEffectiveNodeBandwidthGBps = storeDedicatedBandwidthGBps;
+    }
+
+    const pdPerGpuBandwidthGBps = pdEffectiveNodeBandwidthGBps / h.gpusPerNode;
+    const instanceBandwidthGBps = pdPerGpuBandwidthGBps * sel.gpusPerInstance;
+    const numaSpans = sel.gpusPerInstance > n.gpusPerNuma;
+    const numaPenaltyFactor = numaSpans ? 1 - n.numaPenaltyPct / 100 : 1;
+    const fabricOversubscription = n.oversubscription;
+    const instanceBandwidthAfterNumaGBps = instanceBandwidthGBps * numaPenaltyFactor / fabricOversubscription;
+    const nvlSpan = sel.tp > n.nvlDomainGpus;
+    const kvTransferMs = instanceBandwidthAfterNumaGBps > 0
+      ? kv.bytes * w.inputTokens * kvOverheadFactor / (instanceBandwidthAfterNumaGBps * GB) * 1000
+      : null;
+    const storeTraffic = n.storeTrafficGBpsPerNode;
+    const pdTrafficUtilization = pdTrafficPerPNodeGBps !== null && pdEffectiveNodeBandwidthGBps > 0
+      ? pdTrafficPerPNodeGBps / pdEffectiveNodeBandwidthGBps
+      : null;
+    const storeTrafficUtilization = storeTraffic > 0
+      ? (sharedNic
+        ? storeTraffic / totalNodeBandwidthGBps
+        : (storeDedicatedBandwidthGBps > 0 ? storeTraffic / storeDedicatedBandwidthGBps : null))
+      : null;
+
+    if (sharedNic && storeTraffic > 0) {
+      warnings.push('PD 与 Mooncake Store 共用 NIC：Store 实测流量会占用 PD 带宽；生产建议使用独立 NIC + 独立 Transfer Engine。');
+    }
+    if (sharedNic && storeTraffic > totalNodeBandwidthGBps) {
+      warnings.push('Store 流量已超过单节点 NIC 总带宽，PD/Store 都会严重拥塞。');
+    }
+    if (!sharedNic && storeTraffic > storeDedicatedBandwidthGBps) {
+      warnings.push('Store 流量超过专用 Store NIC 带宽。');
+    }
+    if (pdTrafficUtilization !== null && pdTrafficUtilization > 0.8) {
+      warnings.push('PD 流量已超过可用 NIC 带宽的 80%，KV transfer 可能出现长尾。');
+    }
+    if (n.pdNicsPerNode < 1) {
+      warnings.push('PD 没有可用 NIC；请增加 NIC 或减少专用 Store NIC。');
+    }
+    if (h.gpusPerNode !== n.numaDomains * n.gpusPerNuma) {
+      warnings.push('GPU/NUMA 划分与每节点 GPU 数不一致，请确认实际 GPU-NUMA 拓扑。');
+    }
+    if (n.nicsPerNode !== n.numaDomains * n.nicsPerNuma) {
+      warnings.push('NIC/NUMA 划分与每节点 NIC 数不一致，请确认实际 NIC-NUMA 绑定。');
+    }
+    if (numaSpans) {
+      warnings.push('一个实例跨越多个 NUMA 域，带宽按 ' + n.numaPenaltyPct + '% 的 NUMA 惩罚折算；需核对 NIC/GPU 亲和性。');
+    }
+    if (nvlSpan) {
+      warnings.push('TP 超过 NVLink 域大小（' + n.nvlDomainGpus + '），跨域 TP 通常效率会明显下降。');
+    }
+
+    return {
+      nicGBps: nicGBps,
+      totalNodeBandwidthGBps: totalNodeBandwidthGBps,
+      pdDedicatedNics: n.pdNicsPerNode,
+      storeNicsPerNode: n.storeNicsPerNode,
+      pdDedicatedBandwidthGBps: pdDedicatedBandwidthGBps,
+      storeDedicatedBandwidthGBps: storeDedicatedBandwidthGBps,
+      sharedNic: sharedNic,
+      storeTrafficGBpsPerNode: storeTraffic,
+      pdTrafficGBps: pdTrafficGBps,
+      pdTrafficPerPNodeGBps: pdTrafficPerPNodeGBps,
+      pdEffectiveNodeBandwidthGBps: pdEffectiveNodeBandwidthGBps,
+      storeEffectiveNodeBandwidthGBps: storeEffectiveNodeBandwidthGBps,
+      pdPerGpuBandwidthGBps: pdPerGpuBandwidthGBps,
+      instanceBandwidthGBps: instanceBandwidthGBps,
+      instanceBandwidthAfterNumaGBps: instanceBandwidthAfterNumaGBps,
+      kvTransferMs: kvTransferMs,
+      pdTrafficUtilization: pdTrafficUtilization,
+      storeTrafficUtilization: storeTrafficUtilization,
+      numaSpans: numaSpans,
+      nvlSpan: nvlSpan,
+      numaDomains: n.numaDomains,
+      gpusPerNuma: n.gpusPerNuma,
+      nicsPerNuma: n.nicsPerNuma,
+      nvlDomainGpus: n.nvlDomainGpus,
+      oversubscription: n.oversubscription,
+      fabricOversubscription: fabricOversubscription,
+      nicSpeedGbps: n.nicSpeedGbps,
+      nicEfficiencyPct: n.nicEfficiencyPct,
+      warnings: warnings
+    };
+  }
+
+  function computeLittle(model, hardware, workload, pd, selected) {
+    const m = normalizeModel(model);
+    const h = normalizeHardware(hardware);
+    const w = normalizeWorkload(workload);
+    const sel = (pd && pd.selected) ? pd.selected : evaluateParallel(m, h, selected && selected.tp, selected && selected.pp, w);
+    const kv = kvPerToken(m);
+    const averageLatencySec = (w.ttftMs + w.outputTokens * w.tpotMs) / 1000;
+    const prefillInflight = w.requestRate * w.ttftMs / 1000;
+    const decodeInflight = w.requestRate * w.outputTokens * w.tpotMs / 1000;
+    const inflightRequests = prefillInflight + decodeInflight;
+    const kvPerRequestBytes = kv.bytes * sel.kvReplicationFactor *
+      (1 + w.kvOverheadPct / 100) * (w.inputTokens + w.outputTokens);
+    const decodeKvGB = decodeInflight * kvPerRequestBytes / GB;
+    const kvCapacityPerInstanceGB = sel.totalKvGB;
+    const kvBoundDInstances = kvCapacityPerInstanceGB > 0
+      ? Math.ceil(decodeKvGB / kvCapacityPerInstanceGB)
+      : null;
+    const concurrencyBoundDInstances = sel.maxRequestsAvg > 0
+      ? Math.ceil(decodeInflight / sel.maxRequestsAvg)
+      : null;
+    const pInstances = pd ? pd.pInstances : null;
+    const dInstances = pd ? pd.dInstances : null;
+    const pCapacityTps = pInstances !== null && w.prefillThroughput > 0
+      ? pInstances * w.prefillThroughput
+      : null;
+    const dCapacityTps = dInstances !== null && w.decodeThroughput > 0
+      ? dInstances * w.decodeThroughput
+      : null;
+    const requiredP = w.requestRate * w.inputTokens;
+    const requiredD = w.requestRate * w.outputTokens;
+    const pUtilization = pCapacityTps !== null && pCapacityTps > 0 ? requiredP / pCapacityTps : null;
+    const dUtilization = dCapacityTps !== null && dCapacityTps > 0 ? requiredD / dCapacityTps : null;
+    const warnings = [];
+
+    if (w.requestRate <= 0) {
+      warnings.push('填写平均请求速率 R 后，Little\'s Law 才能给出在途请求和 KV 需求。');
+    }
+    if (pInstances === null || dInstances === null) {
+      warnings.push('缺少 P/D 实例数；请填写实测 C_P / C_D 和请求速率，才能检查吞吐与排队余量。');
+    }
+    if (pUtilization !== null && pUtilization > 0.8) {
+      warnings.push('P 池利用率超过 80%，TTFT 抖动/排队风险上升。');
+    }
+    if (dUtilization !== null && dUtilization > 0.8) {
+      warnings.push('D 池利用率超过 80%，TPOT 抖动/排队风险上升。');
+    }
+    if (concurrencyBoundDInstances !== null && dInstances !== null && concurrencyBoundDInstances > dInstances) {
+      warnings.push('按 Little\'s Law 的在途解码请求计算，当前 D 实例数不足以容纳这些并发序列。');
+    }
+    if (kvBoundDInstances !== null && dInstances !== null && kvBoundDInstances > dInstances) {
+      warnings.push('按完整上下文 KV 需求计算，当前 D 实例的 KV 容量不足以容纳在途解码序列。');
+    }
+    if (w.inputTokens + w.outputTokens > m.maxContext) {
+      warnings.push('平均输入+输出长度超过 maxContext，Little\'s Law 的 KV 估算会失真。');
+    }
+
+    return {
+      averageLatencySec: averageLatencySec,
+      prefillInflight: prefillInflight,
+      decodeInflight: decodeInflight,
+      inflightRequests: inflightRequests,
+      kvPerRequestBytes: kvPerRequestBytes,
+      decodeKvGB: decodeKvGB,
+      kvCapacityPerInstanceGB: kvCapacityPerInstanceGB,
+      kvBoundDInstances: kvBoundDInstances,
+      concurrencyBoundDInstances: concurrencyBoundDInstances,
+      pCapacityTps: pCapacityTps,
+      dCapacityTps: dCapacityTps,
+      requiredP: requiredP,
+      requiredD: requiredD,
+      pUtilization: pUtilization,
+      dUtilization: dUtilization,
+      warnings: warnings
+    };
+  }
+
+  function computePlacement(input) {
+    const p = input || {};
+    const nodes = Math.max(1, Math.floor(numberOr(p.storeNodes, 64)));
+    const blocks = Math.max(1, Math.floor(numberOr(p.blocksPerRequest, 256)));
+    const localCapacity = Math.max(1, Math.floor(numberOr(p.localCapacityBlocks, 64)));
+    const failedNodes = Math.min(nodes, Math.max(0, Math.floor(numberOr(p.failedNodes, 1))));
+    const randomDistinct = nodes * (1 - Math.pow((nodes - 1) / nodes, blocks));
+    const randomAffected = failedNodes === 0
+      ? 0
+      : 1 - Math.pow((nodes - failedNodes) / nodes, blocks);
+    const localDistinct = Math.min(nodes, Math.ceil(blocks / localCapacity));
+    const localAffected = failedNodes === 0
+      ? 0
+      : Math.min(1, localDistinct * failedNodes / nodes);
+    const randomRemoteFraction = 1 - 1 / nodes;
+    const localRemoteFraction = Math.max(0, 1 - Math.min(blocks, localCapacity) / blocks);
+    const warnings = [];
+    if (blocks > nodes * localCapacity) {
+      warnings.push('请求的块数超过所有 Store 节点的本地容量总和，local-first 也会溢出全部节点。');
+    }
+    if (failedNodes === 0) {
+      warnings.push('失败节点数为 0，受影响比例为 0。');
+    }
+
+    return {
+      storeNodes: nodes,
+      blocksPerRequest: blocks,
+      localCapacityBlocks: localCapacity,
+      failedNodes: failedNodes,
+      randomDistinct: randomDistinct,
+      localDistinct: localDistinct,
+      randomAffected: randomAffected,
+      localAffected: localAffected,
+      randomRemoteFraction: randomRemoteFraction,
+      localRemoteFraction: localRemoteFraction,
       warnings: warnings
     };
   }
@@ -524,12 +827,17 @@
     normalizeModel: normalizeModel,
     normalizeWorkload: normalizeWorkload,
     normalizeHardware: normalizeHardware,
+    normalizeNetwork: normalizeNetwork,
     weightsBytes: weightsBytes,
     kvPerToken: kvPerToken,
     kvSize: kvSize,
     evaluateParallel: evaluateParallel,
     enumerateParallelConfigs: enumerateParallelConfigs,
     computePD: computePD,
+    computeNetwork: computeNetwork,
+    computeLittle: computeLittle,
+    computePlacement: computePlacement,
+    autoKvReplication: autoKvReplication,
     parseConfigJSON: parseConfigJSON,
     ratioText: ratioText,
     formatBytes: formatBytes,

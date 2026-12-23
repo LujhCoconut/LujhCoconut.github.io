@@ -367,6 +367,7 @@
 
     .badge-fit { background: #dcfce7; color: #166534; }
     .badge-bad { background: #fee2e2; color: #991b1b; }
+    .badge-neutral { background: #f2eee4; color: #586267; }
 
     .metric-grid {
       display: grid;
@@ -475,6 +476,87 @@
       gap: 16px;
     }
 
+    .section-nav {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 7px;
+      margin: -2px 0 2px;
+    }
+
+    .section-nav a {
+      padding: 6px 10px;
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      background: rgba(255, 253, 248, .8);
+      color: #46535a;
+      font-size: 12px;
+      font-weight: 700;
+      text-decoration: none;
+    }
+
+    .section-nav a:hover {
+      border-color: var(--accent);
+      color: var(--accent-dark);
+      background: var(--soft);
+    }
+
+    .metric-grid.four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    .metric-grid.kv-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+
+    .inline-badges {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin: 8px 0;
+    }
+
+    .network-summary {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px 12px;
+      margin: 8px 0 10px;
+    }
+
+    .topology-wrap {
+      margin: 14px 0 6px;
+      padding: 10px;
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      background: #fbf8f1;
+      overflow-x: auto;
+    }
+
+    .topology-svg {
+      display: block;
+      width: 100%;
+      min-width: 760px;
+      height: auto;
+    }
+
+    .topo-node { fill: #fffdf8; stroke: #d8cdbc; stroke-width: 1.2; }
+    .topo-node-pd { fill: #eef8f5; stroke: #9dcfca; }
+    .topo-store { fill: #fff5e3; stroke: #dec18f; }
+    .topo-fabric { fill: #f7f2e9; stroke: #bcae96; stroke-width: 1.2; }
+    .topo-line { stroke: #b3a794; stroke-width: 1.3; fill: none; }
+    .topo-line-strong { stroke: #0f766e; stroke-width: 2; fill: none; }
+    .topo-title { font: 700 15px "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; fill: #1f2c32; }
+    .topo-text { font: 12px "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; fill: #66727a; }
+    .topo-small { font: 11px "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; fill: #7a858b; }
+    .topo-accent { fill: #0f766e; font-weight: 700; }
+
+    .apply-row {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin: 10px 0 4px;
+    }
+
+    .compare-table td:first-child { font-weight: 700; color: #39464c; }
+    .compare-table .better { color: var(--good); font-weight: 700; }
+    .compare-table .worse { color: var(--bad); font-weight: 700; }
+
     .subsection-title {
       margin: 20px 0 0;
       padding-top: 14px;
@@ -517,6 +599,8 @@
       .grid-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .metric-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
       .metric-grid.compact { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      .metric-grid.four { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .metric-grid.kv-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .split { grid-template-columns: 1fr; }
     }
 
@@ -529,6 +613,7 @@
       .grid, .grid-3, .grid-2 { grid-template-columns: 1fr; }
       .grid > .field.wide, .grid > .field.full { grid-column: auto; }
       .metric-grid, .metric-grid.compact { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .metric-grid.four, .metric-grid.kv-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .ratio-line strong { font-size: 17px; }
     }
 
@@ -545,19 +630,32 @@
     <h1>PD / KV Cache Calculator</h1>
     <p class="lede">
       一个离线小工具：输入模型结构和 GPU 规格，粗算 <strong>KV Cache 大小、单实例显存与并发</strong>，
-      再结合实测的 P/D 吞吐给出 <strong>P:D 配比和节点需求</strong>。它不会替你猜吞吐——
-      “最优”并行配置最终来自压测。
+      再结合实测的 P/D 吞吐给出 <strong>P:D 配比和节点需求</strong>；另外提供
+      <strong>Little's Law、NIC/ NUMA 网络拓扑、KV Store 故障半径</strong>等估算器。
+      它不会替你猜吞吐——“最优”并行配置最终来自压测。
     </p>
     <div class="tools-row">
       <span class="pill">纯前端 · 无外部依赖</span>
       <span class="pill">支持 GQA / MLA 公式</span>
       <span class="pill">支持导入 Hugging Face config.json</span>
       <span class="pill">TP / PP 候选扫描</span>
+      <span class="pill">Little's Law · NIC / NUMA</span>
     </div>
   </header>
 
   <main class="layout">
-    <section class="card" aria-labelledby="model-title">
+    <nav class="section-nav" aria-label="计算器章节">
+      <a href="#model">01 模型 / KV</a>
+      <a href="#parallel">02 GPU / 实例</a>
+      <a href="#workload">03 流量</a>
+      <a href="#results">04 结果</a>
+      <a href="#littles">05 Little's Law</a>
+      <a href="#network">06 网络 / NUMA</a>
+      <a href="#placement">07 KV Store</a>
+      <a href="#formulas">公式</a>
+    </nav>
+
+    <section class="card" id="model" aria-labelledby="model-title">
       <div class="card-head">
         <span class="step">01</span>
         <h2 id="model-title">模型与 KV Cache</h2>
@@ -678,7 +776,7 @@
       <div id="kvResult" aria-live="polite"></div>
     </section>
 
-    <section class="card" aria-labelledby="hw-title">
+    <section class="card" id="parallel" aria-labelledby="hw-title">
       <div class="card-head">
         <span class="step">02</span>
         <h2 id="hw-title">GPU 与实例并行</h2>
@@ -700,6 +798,10 @@
         <div class="field">
           <label for="nodes">可用节点数</label>
           <input type="number" id="nodes" value="10" min="1" step="1">
+        </div>
+        <div class="field">
+          <label for="maxNumSeqs">单实例 max_num_seqs <span class="sub">(0=不限)</span></label>
+          <input type="number" id="maxNumSeqs" value="256" min="0" step="1">
         </div>
         <div class="field">
           <label for="utilizationPct">显存利用率上限 <span class="sub">(%)</span></label>
@@ -726,9 +828,26 @@
           <input type="number" id="pp" value="1" min="1" step="1">
         </div>
       </div>
+      <details class="advanced">
+        <summary>高级：权重切分 / KV 复制口径（MoE、wide-EP、attention DP）</summary>
+        <div class="grid grid-2">
+          <div class="field">
+            <label for="weightShardFactor">有效权重切分因子 <span class="sub">(0=TP×PP)</span></label>
+            <input type="number" id="weightShardFactor" value="0" min="0" step="1" inputmode="decimal">
+          </div>
+          <div class="field">
+            <label for="kvReplicationFactor">每请求 KV 复制因子 <span class="sub">(0=自动)</span></label>
+            <input type="number" id="kvReplicationFactor" value="0" min="0" step="0.01" inputmode="decimal">
+          </div>
+        </div>
+        <p class="hint">
+          自动口径：权重按 TP×PP 均匀切分；GQA 在 TP &gt; KV heads 时自动把 KV 复制因子设为 TP/KV heads；MLA 自动按 TP 复制 KV latent。
+          如果使用 MoE EP/DP-attention、wide-EP 或自定义切分，请手动填入实际的有效切分因子和 KV 复制因子，并重新压测 C_P / C_D。
+        </p>
+      </details>
       <p class="hint">
         候选表点击一行即可采用。TP 尽量留在 NVLink 域内；NVL72 是 72 卡机架域，不是普通 8 卡节点，按平台调度单元填写每节点 GPU 数。
-        显存判断使用 <code>权重/(TP×PP) + KV/(TP×PP) + 运行时开销 ≤ 单卡显存 × 利用率</code> 的近似。
+        权重按有效切分因子折算；“有效并发”= min(KV 容量上限, max_num_seqs)。显存判断只验证权重和运行时开销能否放下，实际吞吐仍以实测为准。
       </p>
 
       <div class="table-wrap">
@@ -740,8 +859,9 @@
               <th>GPU/实例</th>
               <th>权重/GPU</th>
               <th>显存</th>
-              <th>最大并发(平均)</th>
-              <th>最大并发(max ctx)</th>
+              <th>KV容量上限(平均)</th>
+              <th>有效并发(平均)</th>
+              <th>有效并发(max ctx)</th>
               <th>备注</th>
             </tr>
           </thead>
@@ -750,7 +870,7 @@
       </div>
     </section>
 
-    <section class="card" aria-labelledby="work-title">
+    <section class="card" id="workload" aria-labelledby="work-title">
       <div class="card-head">
         <span class="step">03</span>
         <h2 id="work-title">流量与实测吞吐</h2>
@@ -772,6 +892,10 @@
         <div class="field">
           <label for="headroomPct">额外冗余 <span class="sub">(%)</span></label>
           <input type="number" id="headroomPct" value="20" min="0" step="1" inputmode="decimal">
+        </div>
+        <div class="field">
+          <label for="kvOverheadPct">KV 分页/碎片开销 <span class="sub">(%)</span></label>
+          <input type="number" id="kvOverheadPct" value="10" min="0" step="1" inputmode="decimal">
         </div>
         <div class="field">
           <label for="prefillThroughput">P 实例 C_P <span class="sub">(input tok/s)</span></label>
@@ -808,7 +932,144 @@
       <div id="warningList" aria-live="polite"></div>
     </section>
 
-    <section class="card" aria-labelledby="formula-title">
+    <section class="card" id="littles" aria-labelledby="little-title">
+      <div class="card-head">
+        <span class="step">05</span>
+        <h2 id="little-title">Little's Law / 并发闭环</h2>
+      </div>
+      <div class="grid grid-3">
+        <div class="field">
+          <label for="ttftMs">TTFT <span class="sub">(ms，目标或实测)</span></label>
+          <input type="number" id="ttftMs" value="600" min="0" step="10" inputmode="decimal">
+        </div>
+        <div class="field">
+          <label for="tpotMs">TPOT <span class="sub">(ms / output token)</span></label>
+          <input type="number" id="tpotMs" value="12" min="0.1" step="1" inputmode="decimal">
+        </div>
+      </div>
+      <p class="hint">
+        使用上方请求速率 R、平均输入/输出 tokens；<code>W = TTFT + O × TPOT</code>，<code>L = R × W</code>；
+        解码阶段在途序列 <code>R × O × TPOT</code>。这里的 W 是无排队理想值，用于检查 KV 容量和实例吞吐是否闭合。
+      </p>
+      <div id="littleResult" aria-live="polite"></div>
+      <div id="littleWarnings" aria-live="polite"></div>
+    </section>
+
+    <section class="card" id="network" aria-labelledby="network-title">
+      <div class="card-head">
+        <span class="step">06</span>
+        <h2 id="network-title">网络拓扑 / NIC / NUMA</h2>
+      </div>
+      <div class="grid">
+        <div class="field">
+          <label for="nicSpeedGbps">单 NIC 速率 <span class="sub">(Gb/s)</span></label>
+          <input type="number" id="nicSpeedGbps" value="400" min="1" step="1" inputmode="decimal">
+        </div>
+        <div class="field">
+          <label for="nicEfficiencyPct">NIC 有效利用率 <span class="sub">(%)</span></label>
+          <input type="number" id="nicEfficiencyPct" value="85" min="1" max="100" step="1" inputmode="decimal">
+        </div>
+        <div class="field">
+          <label for="nicsPerNode">每节点 NIC 总数</label>
+          <input type="number" id="nicsPerNode" value="8" min="1" step="1">
+        </div>
+        <div class="field">
+          <label for="storeNicsPerNode">专用 Store NIC 数 <span class="sub">(0=共享)</span></label>
+          <input type="number" id="storeNicsPerNode" value="4" min="0" step="1">
+        </div>
+        <div class="field">
+          <label for="storeTrafficGBpsPerNode">Store 流量 / 节点 <span class="sub">(GB/s)</span></label>
+          <input type="number" id="storeTrafficGBpsPerNode" value="50" min="0" step="1" inputmode="decimal">
+        </div>
+        <div class="field">
+          <label for="oversubscription">Fabric oversubscription <span class="sub">(1=无收敛)</span></label>
+          <input type="number" id="oversubscription" value="1" min="1" step="0.5" inputmode="decimal">
+        </div>
+        <div class="field">
+          <label for="numaDomains">NUMA domains / 节点</label>
+          <input type="number" id="numaDomains" value="2" min="1" step="1">
+        </div>
+        <div class="field">
+          <label for="gpusPerNuma">GPU / NUMA domain</label>
+          <input type="number" id="gpusPerNuma" value="4" min="1" step="1">
+        </div>
+        <div class="field">
+          <label for="nicsPerNuma">NIC / NUMA domain</label>
+          <input type="number" id="nicsPerNuma" value="4" min="0" step="1">
+        </div>
+        <div class="field">
+          <label for="numaPenaltyPct">跨 NUMA 惩罚 <span class="sub">(%)</span></label>
+          <input type="number" id="numaPenaltyPct" value="10" min="0" step="1" inputmode="decimal">
+        </div>
+        <div class="field">
+          <label for="nvlDomainGpus">NVLink domain GPU 数</label>
+          <input type="number" id="nvlDomainGpus" value="8" min="1" step="1">
+        </div>
+      </div>
+      <p class="hint">
+        将实例视为“实例 GPU 占比 × 可用 NIC 带宽 / oversubscription”，并在实例跨 NUMA 时应用惩罚。
+        PD 与 Store 是否共享 NIC 由 <code>专用 Store NIC 数</code> 决定：填 0 表示共享，填正数表示隔离；
+        这对应生产上“独立 NIC + 独立 Transfer Engine”的故障隔离思路。实际 NIC-GPU 亲和性请用
+        <code>nvidia-smi topo -m</code> / <code>ibdev2netdev</code> 等工具确认。
+        超时、HiCache 熔断和降级属于请求层策略，本工具只做带宽与故障隔离估算，不模拟熔断决策。
+      </p>
+      <div class="apply-row">
+        <button type="button" class="btn ghost" id="applyNetworkBandwidth">用拓扑有效带宽填入 P/D 传输带宽</button>
+        <span class="hint" id="networkApplyHint"></span>
+      </div>
+      <div id="networkResult" aria-live="polite"></div>
+      <div id="networkWarnings" aria-live="polite"></div>
+      <div class="topology-wrap">
+        <div id="networkDiagram"></div>
+      </div>
+    </section>
+
+    <section class="card" id="placement" aria-labelledby="placement-title">
+      <div class="card-head">
+        <span class="step">07</span>
+        <h2 id="placement-title">KV Store 放置策略 / 故障半径</h2>
+      </div>
+      <div class="grid grid-4">
+        <div class="field">
+          <label for="storeNodes">Store 节点数</label>
+          <input type="number" id="storeNodes" value="64" min="1" step="1">
+        </div>
+        <div class="field">
+          <label for="blocksPerRequest">长请求 KV 块数</label>
+          <input type="number" id="blocksPerRequest" value="256" min="1" step="1">
+        </div>
+        <div class="field">
+          <label for="localCapacityBlocks">每节点本地可容纳块数</label>
+          <input type="number" id="localCapacityBlocks" value="64" min="1" step="1">
+        </div>
+        <div class="field">
+          <label for="failedNodes">失效节点数 k</label>
+          <input type="number" id="failedNodes" value="1" min="0" step="1">
+        </div>
+      </div>
+      <p class="hint">
+        对比“随机分配”和“local-first 确定性溢出”的近似模型（假设单副本）：随机分配会把一个请求的 KV 块分散到几乎所有 Store 节点；
+        local-first 让同一写入请求按固定顺序优先本地，再尝试其他节点，减少命中节点数、远程流量和单节点故障的爆炸半径。
+        该模型不模拟全局容量竞争和真实写入顺序，只用于快速判断数量级。
+      </p>
+      <div class="table-wrap">
+        <table class="compare-table" aria-label="Store 放置策略对比">
+          <thead>
+            <tr>
+              <th>策略</th>
+              <th>预计命中节点数</th>
+              <th>失效节点下受影响请求比例</th>
+              <th>远程写入/读取流量占比</th>
+            </tr>
+          </thead>
+          <tbody id="placementRows"></tbody>
+        </table>
+      </div>
+      <div id="placementResult"></div>
+      <div id="placementWarnings" aria-live="polite"></div>
+    </section>
+
+    <section class="card" id="formulas" aria-labelledby="formula-title">
       <div class="card-head">
         <span class="step">?</span>
         <h2 id="formula-title">公式与口径</h2>
@@ -816,12 +1077,17 @@
       <div class="split">
         <div>
           <div class="code-formula">
-            <p><strong>权重显存：</strong>总参数量 × 精度字节数（MoE 包括全部专家权重；DP 会复制整份权重）</p>
-            <p><strong>GQA KV/token：</strong>2 × 全注意力层数 × KV heads × head_dim × KV 精度字节；TP/PP 均匀切分是近似</p>
+            <p><strong>权重显存：</strong>总参数量 × 精度字节数；每卡权重 = 总权重 / 有效权重切分因子（默认 TP×PP）。MoE 的 EP/DP-attention 请手动填“有效权重切分因子”</p>
+            <p><strong>GQA KV/token：</strong>2 × 全注意力层数 × KV heads × head_dim × KV 精度字节</p>
             <p><strong>MLA KV/token：</strong>全注意力层数 × (kv_lora_rank + qk_rope_head_dim) × KV 精度字节</p>
-            <p><strong>显存约束：</strong>权重/GPU + KV/GPU + 运行时开销 ≤ 单卡显存 × gpu_memory_utilization</p>
+            <p><strong>有效并发：</strong>min(KV 容量上限 @ 平均/max context, max_num_seqs)；KV 容量上限 = 可用 KV 总字节 / (KV/token × 每请求 token 数 × KV复制因子 × (1+分页开销))</p>
+            <p><strong>KV 复制因子：</strong>GQA 自动为 max(1, TP / KV heads)；MLA 自动为 TP；ATTENTION DP/EP 可手动覆盖</p>
+            <p><strong>显存约束：</strong>权重/GPU + 运行时/激活预留 ≤ 单卡显存 × gpu_memory_utilization；可放下的 KV 空间再用于并发</p>
             <p><strong>P/D 配比：</strong>P 需求 ∝ R × 输入 token / C_P；D 需求 ∝ R × 输出 token / C_D</p>
             <p><strong>KV 传输：</strong>KV/token × 输入 token / 有效带宽；它会计入 TTFT</p>
+            <p><strong>Little's Law：</strong>L = R × W；W = TTFT + O × TPOT；解码在途序列 ≈ R × O × TPOT</p>
+            <p><strong>NIC 带宽：</strong>单 NIC 有效带宽 = 速率 Gb/s ÷ 8 × 效率；每节点带宽 = NIC 数 × 单 NIC 带宽；实例带宽 = 实例 GPU 占比 × 节点可用带宽 ÷ fabric oversubscription</p>
+            <p><strong>Store 放置：</strong>随机策略命中节点数 ≈ N × (1 − (1 − 1/N)^B)，k 节点失效时受影响比例 ≈ 1 − ((N − k)/N)^B；local-first 命中节点数 ≈ ceil(B/C)，受影响比例近似 K × k / N</p>
           </div>
         </div>
         <div>
@@ -833,10 +1099,14 @@
             KVCache 口径参考了 KVCache.AI 的 KV Cache Size Calculator：只计算逻辑 payload，不含权重、分页填充和临时 buffer。
             混合注意力、压缩 KV、indexer cache 等模型专属结构请用高级覆盖项或对应模型的公式。
           </p>
-          <p class="hint">
-            TP/PP 候选扫描和 P:D 计算目前假设 P、D 使用相同的 TP×PP（MooncakeConnector 当前常见约束）。
-            如果 P/D 使用不同 TP/EP，请分别测 C_P、C_D 并分别计算一个模型的实例资源。
-          </p>
+            <p class="hint">
+              TP/PP 候选扫描和 P:D 计算目前假设 P、D 使用相同的 TP×PP（MooncakeConnector 当前常见约束）。
+              如果 P/D 使用不同 TP/EP，请分别测 C_P、C_D 并分别计算一个模型的实例资源。
+            </p>
+            <p class="hint">
+              “有效权重切分因子”和“KV 复制因子”是当模型并行结构不是简单 TP×PP 时的显式修正入口。
+              尤其 MoE 的 EP/DP-attention、wide-EP 或 MLA 的 attention DP，不要直接套默认 TP×PP；请填入实际值并重新压测。
+            </p>
         </div>
       </div>
     </section>
@@ -854,7 +1124,7 @@
     <p style="max-width:1180px;margin:0 auto;padding:0 24px 40px;color:#b42318">需要启用 JavaScript 才能运行计算器。</p>
   </noscript>
 
-  <script src="calc.js"></script>
-  <script src="app.js"></script>
+  <script src="calc.js?v=20261223b"></script>
+  <script src="app.js?v=20261223b"></script>
 </body>
 </html>
