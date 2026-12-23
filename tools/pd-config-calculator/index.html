@@ -640,6 +640,7 @@
       <span class="pill">支持导入 Hugging Face config.json</span>
       <span class="pill">TP / PP 候选扫描</span>
       <span class="pill">Little's Law · NIC / NUMA</span>
+      <span class="pill">Kimi / GLM / DeepSeek 2026 预设</span>
     </div>
   </header>
 
@@ -725,6 +726,7 @@
             <option value="fp8">FP8 (1B)</option>
             <option value="int8">INT8 (1B)</option>
             <option value="int4">INT4 (0.5B)</option>
+            <option value="fp4">FP4 / MXFP4 (≈0.53B，含 scale)</option>
             <option value="fp32">FP32 (4B)</option>
           </select>
         </div>
@@ -734,6 +736,7 @@
             <option value="bf16">BF16 / FP16 (2B)</option>
             <option value="fp8">FP8 (1B)</option>
             <option value="int8">INT8 (1B)</option>
+            <option value="fp4">FP4 / MXFP4 (≈0.53B，含 scale)</option>
             <option value="fp32">FP32 (4B)</option>
           </select>
         </div>
@@ -770,6 +773,33 @@
           </div>
         </div>
         <p class="hint">遇到滑动窗口、压缩缓存、indexer cache 等模型专属结构时，可用额外 bytes 或直接覆盖来修正；完整公式请参考对应模型的实现。</p>
+      </details>
+
+      <details class="advanced">
+        <summary>高级：固定状态 / 混合注意力窗口（KDA、loop window）</summary>
+        <div class="grid grid-4">
+          <div class="field">
+            <label for="kvFixedBytes">固定状态 bytes / 序列 <span class="sub">(0=无)</span></label>
+            <input type="number" id="kvFixedBytes" value="0" min="0" step="1">
+          </div>
+          <div class="field">
+            <label for="kvFixedReplicationFactor">固定状态复制因子 <span class="sub">(0=随 KV)</span></label>
+            <input type="number" id="kvFixedReplicationFactor" value="0" min="0" step="0.01" inputmode="decimal">
+          </div>
+          <div class="field">
+            <label for="kvWindowLayers">固定窗口层数</label>
+            <input type="number" id="kvWindowLayers" value="0" min="0" step="1">
+          </div>
+          <div class="field">
+            <label for="kvWindowTokens">固定窗口 tokens / 层</label>
+            <input type="number" id="kvWindowTokens" value="0" min="0" step="1">
+          </div>
+        </div>
+        <p class="hint">
+          用于 KDA 固定状态、循环 Transformer 的第二遍局部窗口等不会随上下文线性增长的 KV 状态。
+          例如 Kimi-K3.1 的 KDA state 约 449 MB/序列；GLM-5.4 预设按 28 层 × 128 token 的第二遍窗口估算。
+          这些值通常由新模型预设自动填充；导入自定义 config 时需要手动补充。
+        </p>
       </details>
 
       <div class="config-status" id="configStatus">已加载示例预设；模型结构与数据均可编辑。</div>
@@ -1082,6 +1112,7 @@
             <p><strong>MLA KV/token：</strong>全注意力层数 × (kv_lora_rank + qk_rope_head_dim) × KV 精度字节</p>
             <p><strong>有效并发：</strong>min(KV 容量上限 @ 平均/max context, max_num_seqs)；KV 容量上限 = 可用 KV 总字节 / (KV/token × 每请求 token 数 × KV复制因子 × (1+分页开销))</p>
             <p><strong>KV 复制因子：</strong>GQA 自动为 max(1, TP / KV heads)；MLA 自动为 TP；ATTENTION DP/EP 可手动覆盖</p>
+            <p><strong>固定状态/窗口：</strong>每请求 KV = per-token KV × tokens + 固定状态/窗口 bytes；KDA 固定状态、loop 第二遍局部窗口等不再按上下文线性增长</p>
             <p><strong>显存约束：</strong>权重/GPU + 运行时/激活预留 ≤ 单卡显存 × gpu_memory_utilization；可放下的 KV 空间再用于并发</p>
             <p><strong>P/D 配比：</strong>P 需求 ∝ R × 输入 token / C_P；D 需求 ∝ R × 输出 token / C_D</p>
             <p><strong>KV 传输：</strong>KV/token × 输入 token / 有效带宽；它会计入 TTFT</p>
@@ -1107,6 +1138,11 @@
               “有效权重切分因子”和“KV 复制因子”是当模型并行结构不是简单 TP×PP 时的显式修正入口。
               尤其 MoE 的 EP/DP-attention、wide-EP 或 MLA 的 attention DP，不要直接套默认 TP×PP；请填入实际值并重新压测。
             </p>
+            <p class="hint">
+              新模型预设（Kimi-K3.1-Pro、GLM-5.3、GLM-5.4、DeepSeek-V4.1-Flash-1017）按公开 config / 模型卡填写；
+              GLM-5.4 目前只有 API，预设是“GLM-5.3 基座 + loop 第二遍 128-token 窗口”的近似。Kimi KDA 固定状态约 449 MB/序列；
+              DeepSeek-V4.1-Flash 使用 shared KV source + FP4，固定为约 890 B/token 的 override。具体以实际推理框架和压测为准。
+            </p>
         </div>
       </div>
     </section>
@@ -1124,7 +1160,7 @@
     <p style="max-width:1180px;margin:0 auto;padding:0 24px 40px;color:#b42318">需要启用 JavaScript 才能运行计算器。</p>
   </noscript>
 
-  <script src="calc.js?v=20261223b"></script>
-  <script src="app.js?v=20261223b"></script>
+  <script src="calc.js?v=20261223c"></script>
+  <script src="app.js?v=20261223c"></script>
 </body>
 </html>

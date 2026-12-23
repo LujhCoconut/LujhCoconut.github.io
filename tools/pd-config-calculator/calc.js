@@ -27,7 +27,11 @@
     fp16: 2,
     fp8: 1,
     int8: 1,
-    int4: 0.5
+    int4: 0.5,
+    // Effective bytes for MXFP4-style weights/KV: 4 data bits plus one 8-bit
+    // scale per 32 elements (0.5 + 1/32). Models with a different group size
+    // should use their own override.
+    fp4: 0.53125
   };
 
   const GPU_PRESETS = {
@@ -109,6 +113,96 @@
       weightsDtype: 'fp8',
       kvDtype: 'bf16',
       moe: true
+    },
+    kimi_k31_pro: {
+      label: 'Kimi-K3.1-Pro (KDA+DSA+MLA)',
+      architecture: 'mla',
+      paramsB: 2800,
+      activeParamsB: 104,
+      layers: 93,
+      heads: 96,
+      kvHeads: 96,
+      headDim: 128,
+      kvLoraRank: 512,
+      qkRopeDim: 64,
+      fullLayers: 24,
+      maxContext: 1048576,
+      weightsDtype: 'fp4',
+      kvDtype: 'fp8',
+      moe: true,
+      // Packed SGLang FP8 MLA rows use 656 B instead of 576 B; 24 independent
+      // indexer layers add 24 * (128 B + 4 B scale).
+      extraKvBytes: 5088,
+      // KDA fixed state: 69 layers x [(kernel-1) * (q+k+v) * 2 B
+      // + recurrent (value_heads * value_dim * key_dim) * 4 B].
+      kvFixedBytes: 449372160,
+      kvFixedReplicationFactor: 1,
+      note: '混合 KDA/DSA/MLA：69 层 KDA + 24 层 gated DSA/MLA。包含约 449 MB/序列的 KDA 固定状态；KV 默认按 FP8 packed MLA + FP8 indexer 估算，权重为 MXFP4 近似。TP>1 时 MLA/indexer 与 KDA state 的复制口径不同，结果仍是近似。'
+    },
+    glm53: {
+      label: 'GLM-5.3 (DSA+MLA)',
+      architecture: 'mla',
+      paramsB: 753,
+      activeParamsB: 40,
+      layers: 78,
+      heads: 64,
+      kvHeads: 64,
+      headDim: 192,
+      kvLoraRank: 512,
+      qkRopeDim: 64,
+      fullLayers: 78,
+      maxContext: 1048576,
+      weightsDtype: 'fp8',
+      kvDtype: 'bf16',
+      moe: true,
+      // 21 full indexer layers x 128 dim x 2 B; 57 layers share selections.
+      extraKvBytes: 5376,
+      note: 'MLA + DSA：78 层 latent KV，21 层独立 indexer 额外计入 5,376 B/token，57 层共享 indexer 不重复分配；权重按 FP8 估计。'
+    },
+    glm54: {
+      label: 'GLM-5.4 (Loop, API-only approx)',
+      architecture: 'mla',
+      paramsB: 750,
+      activeParamsB: 0,
+      layers: 78,
+      heads: 64,
+      kvHeads: 64,
+      headDim: 192,
+      kvLoraRank: 512,
+      qkRopeDim: 64,
+      fullLayers: 78,
+      maxContext: 1048576,
+      weightsDtype: 'fp8',
+      kvDtype: 'bf16',
+      moe: true,
+      extraKvBytes: 5376,
+      // Second pass adds only a 128-token local window for the 28 loop layers.
+      kvWindowLayers: 28,
+      kvWindowTokens: 128,
+      note: 'GLM-5.4 目前只有 API，权重/config 未公开。此预设按 GLM-5.3 的 78 层 MLA/DSA 基座 + 28 层循环第二遍的 128-token 局部滑窗近似；全局 sparse KV 与 indexer 复用，实际权重精度与 KV 精度需以官方部署为准。'
+    },
+    deepseek_v41_flash: {
+      label: 'DeepSeek-V4.1-Flash-1017 (shared KV, FP4)',
+      architecture: 'mla',
+      paramsB: 552,
+      activeParamsB: 16,
+      layers: 40,
+      heads: 64,
+      kvHeads: 1,
+      headDim: 512,
+      kvLoraRank: 512,
+      qkRopeDim: 64,
+      fullLayers: 40,
+      maxContext: 1048576,
+      weightsDtype: 'fp8',
+      kvDtype: 'fp4',
+      moe: true,
+      // Shared KV sources: 3 ratios of 2 + 1 ratio of 1 => 2.5 entries/token.
+      // Source entry at head_dim=512 FP4 group 16 + 1 B scale = 288 B; indexer
+      // entry at 128 dim MXFP4 group 32 + 1 B scale = 68 B.
+      // 2.5 * (288 + 68) = 890 B/token; SWA cache excluded.
+      kvOverrideBytes: 890,
+      note: 'DeepSeek-V4.1-Flash 采用共享 KV source layers（4 个 source，压缩比 2/2/2/1）和 FP4 group-16 scale；官方缓存口径约 890 B/token（含 MXFP4 indexer），默认不含 SWA cache。此处使用 KV 直接 override；改精度或启用 SWA 时请手动调整。权重 config 为 FP8 + expert FP4，这里保守按 FP8 估计。'
     }
   };
 
@@ -129,6 +223,7 @@
     if (v === 'float8' || v === 'fp8' || v === 'float8_e4m3' || v === 'float8_e5m2') return 'fp8';
     if (v === 'int8') return 'int8';
     if (v === 'int4') return 'int4';
+    if (v === 'fp4' || v === 'mxfp4' || v === 'nvfp4' || v === 'e2m1') return 'fp4';
     if (v === 'float32' || v === 'fp32') return 'fp32';
     return fallback;
   }
@@ -160,6 +255,10 @@
       moe: Boolean(m.moe),
       extraKvBytes: Math.max(0, numberOr(m.extraKvBytes, 0)),
       kvOverrideBytes: Math.max(0, numberOr(m.kvOverrideBytes, 0)),
+      kvFixedBytes: Math.max(0, numberOr(m.kvFixedBytes, 0)),
+      kvFixedReplicationFactor: Math.max(0, numberOr(m.kvFixedReplicationFactor, 0)),
+      kvWindowLayers: Math.max(0, Math.floor(numberOr(m.kvWindowLayers, 0))),
+      kvWindowTokens: Math.max(0, Math.floor(numberOr(m.kvWindowTokens, 0))),
       kvTokensPerSequence: Math.max(1, Math.floor(numberOr(m.kvTokensPerSequence, 32768))),
       kvSequences: Math.max(1, Math.floor(numberOr(m.kvSequences, 1)))
     };
@@ -206,18 +305,41 @@
     };
   }
 
+  function kvBaseBytesPerLayer(model) {
+    const m = normalizeModel(model);
+    const kvBytes = bytesPerElement(m.kvDtype);
+    if (m.architecture === 'mla') {
+      return (m.kvLoraRank + m.qkRopeDim) * kvBytes;
+    }
+    return 2 * m.kvHeads * m.headDim * kvBytes;
+  }
+
+  function kvFixedBytesPerSequence(model) {
+    const m = normalizeModel(model);
+    const windowBytes = m.kvWindowLayers > 0 && m.kvWindowTokens > 0
+      ? m.kvWindowLayers * m.kvWindowTokens * kvBaseBytesPerLayer(m)
+      : 0;
+    return m.kvFixedBytes + windowBytes;
+  }
+
   function kvSize(model, tokensPerSequence, sequences) {
     const m = normalizeModel(model);
     const tokens = Math.max(1, Math.floor(numberOr(tokensPerSequence, m.kvTokensPerSequence)));
     const seqs = Math.max(1, Math.floor(numberOr(sequences, m.kvSequences)));
     const perToken = kvPerToken(m);
+    const fixedBytesPerSequence = kvFixedBytesPerSequence(m);
+    const perSequenceBytes = perToken.bytes * tokens + fixedBytesPerSequence;
     return {
       perTokenBytes: perToken.bytes,
-      perSequenceBytes: perToken.bytes * tokens,
-      totalBytes: perToken.bytes * tokens * seqs,
+      perSequenceBytes: perSequenceBytes,
+      totalBytes: perSequenceBytes * seqs,
+      fixedBytesPerSequence: fixedBytesPerSequence,
+      fixedBytesTotal: fixedBytesPerSequence * seqs,
       tokensPerSequence: tokens,
       sequences: seqs,
-      formula: perToken.formula,
+      formula: perToken.formula + (fixedBytesPerSequence > 0
+        ? ' ; 另加固定每序列 ' + fixedBytesPerSequence + ' B'
+        : ''),
       perLayerBytes: perToken.perLayerBytes,
       layersUsed: perToken.layersUsed
     };
@@ -282,13 +404,20 @@
     const kvReplicationFactor = h.kvReplicationFactor > 0
       ? Math.max(1, h.kvReplicationFactor)
       : autoKvReplication(m, t);
+    const fixedKvBytesPerSequence = kvFixedBytesPerSequence(m);
+    const fixedKvReplicationFactor = m.kvFixedReplicationFactor > 0
+      ? m.kvFixedReplicationFactor
+      : kvReplicationFactor;
     const avgTokens = w.inputTokens + w.outputTokens;
     const kvPerRequestTokenBytes = kv.bytes * kvReplicationFactor * kvOverheadFactor;
-    const maxRequestsAvgRaw = kvPerRequestTokenBytes > 0 && avgTokens > 0
-      ? (totalKvGB * GB) / (kvPerRequestTokenBytes * avgTokens)
+    const fixedKvPerRequestBytes = fixedKvBytesPerSequence * fixedKvReplicationFactor * kvOverheadFactor;
+    const avgRequestKvBytes = kvPerRequestTokenBytes * avgTokens + fixedKvPerRequestBytes;
+    const maxRequestKvBytes = kvPerRequestTokenBytes * m.maxContext + fixedKvPerRequestBytes;
+    const maxRequestsAvgRaw = avgRequestKvBytes > 0
+      ? (totalKvGB * GB) / avgRequestKvBytes
       : null;
-    const maxRequestsMaxRaw = kvPerRequestTokenBytes > 0
-      ? (totalKvGB * GB) / (kvPerRequestTokenBytes * m.maxContext)
+    const maxRequestsMaxRaw = maxRequestKvBytes > 0
+      ? (totalKvGB * GB) / maxRequestKvBytes
       : null;
     const seqCap = h.maxNumSeqs > 0 ? h.maxNumSeqs : Infinity;
     const maxRequestsAvg = maxRequestsAvgRaw === null ? null : Math.min(maxRequestsAvgRaw, seqCap);
@@ -331,6 +460,10 @@
     if (freePerGpuGB < 0) {
       warnings.push('当前 TP/PP 下，权重加运行时开销已经超过单卡显存预算。');
     }
+    if (fixedKvBytesPerSequence > 0) {
+      warnings.push('模型包含每序列固定状态/局部窗口（' + (fixedKvBytesPerSequence / 1e6).toFixed(1) +
+        ' MB/序列）；并发不再与上下文长度成反比，切换 tokens/请求长度时需重新看容量。');
+    }
 
     return {
       tp: t,
@@ -346,6 +479,9 @@
       kvReplicationFactor: kvReplicationFactor,
       kvOverheadPct: w.kvOverheadPct,
       kvPerRequestTokenBytes: kvPerRequestTokenBytes,
+      kvFixedBytesPerSequence: fixedKvBytesPerSequence,
+      fixedKvReplicationFactor: fixedKvReplicationFactor,
+      fixedKvPerRequestBytes: fixedKvPerRequestBytes,
       maxNumSeqs: h.maxNumSeqs,
       fits: freePerGpuGB >= 0,
       maxRequestsAvgRaw: maxRequestsAvgRaw,
@@ -417,7 +553,7 @@
     const pNodes = nodesForInstances(pInstances, sel.gpusPerInstance, h.gpusPerNode);
     const dNodes = nodesForInstances(dInstances, sel.gpusPerInstance, h.gpusPerNode);
     const totalNodes = pNodes === null ? null : pNodes + dNodes;
-    const transferBytes = kv.bytes * w.inputTokens;
+    const transferBytes = kv.bytes * w.inputTokens + kvFixedBytesPerSequence(m);
     const transferMs = w.networkBandwidthGBps > 0
       ? transferBytes / (w.networkBandwidthGBps * GB) * 1000
       : null;
@@ -498,8 +634,10 @@
     const pdDedicatedBandwidthGBps = n.pdNicsPerNode * nicGBps;
     const storeDedicatedBandwidthGBps = n.storeNicsPerNode * nicGBps;
     const sharedNic = n.storeNicsPerNode === 0;
+    const fixedKvBytesPerSequence = kvFixedBytesPerSequence(m);
+    const transferPerRequestBytes = (kv.bytes * w.inputTokens + fixedKvBytesPerSequence) * kvOverheadFactor;
     const pdTrafficGBps = w.requestRate > 0
-      ? w.requestRate * w.inputTokens * kv.bytes * kvOverheadFactor / GB
+      ? w.requestRate * transferPerRequestBytes / GB
       : 0;
     const pNodes = pd && pd.pNodes ? pd.pNodes : null;
     const pdTrafficPerPNodeGBps = pNodes ? pdTrafficGBps / pNodes : null;
@@ -523,7 +661,7 @@
     const instanceBandwidthAfterNumaGBps = instanceBandwidthGBps * numaPenaltyFactor / fabricOversubscription;
     const nvlSpan = sel.tp > n.nvlDomainGpus;
     const kvTransferMs = instanceBandwidthAfterNumaGBps > 0
-      ? kv.bytes * w.inputTokens * kvOverheadFactor / (instanceBandwidthAfterNumaGBps * GB) * 1000
+      ? transferPerRequestBytes / (instanceBandwidthAfterNumaGBps * GB) * 1000
       : null;
     const storeTraffic = n.storeTrafficGBpsPerNode;
     const pdTrafficUtilization = pdTrafficPerPNodeGBps !== null && pdEffectiveNodeBandwidthGBps > 0
@@ -574,6 +712,7 @@
       storeTrafficGBpsPerNode: storeTraffic,
       pdTrafficGBps: pdTrafficGBps,
       pdTrafficPerPNodeGBps: pdTrafficPerPNodeGBps,
+      fixedKvBytesPerSequence: fixedKvBytesPerSequence,
       pdEffectiveNodeBandwidthGBps: pdEffectiveNodeBandwidthGBps,
       storeEffectiveNodeBandwidthGBps: storeEffectiveNodeBandwidthGBps,
       pdPerGpuBandwidthGBps: pdPerGpuBandwidthGBps,
@@ -607,7 +746,8 @@
     const decodeInflight = w.requestRate * w.outputTokens * w.tpotMs / 1000;
     const inflightRequests = prefillInflight + decodeInflight;
     const kvPerRequestBytes = kv.bytes * sel.kvReplicationFactor *
-      (1 + w.kvOverheadPct / 100) * (w.inputTokens + w.outputTokens);
+      (1 + w.kvOverheadPct / 100) * (w.inputTokens + w.outputTokens) +
+      sel.fixedKvPerRequestBytes;
     const decodeKvGB = decodeInflight * kvPerRequestBytes / GB;
     const kvCapacityPerInstanceGB = sel.totalKvGB;
     const kvBoundDInstances = kvCapacityPerInstanceGB > 0
@@ -658,6 +798,7 @@
       decodeInflight: decodeInflight,
       inflightRequests: inflightRequests,
       kvPerRequestBytes: kvPerRequestBytes,
+      fixedKvPerRequestBytes: sel.fixedKvPerRequestBytes,
       decodeKvGB: decodeKvGB,
       kvCapacityPerInstanceGB: kvCapacityPerInstanceGB,
       kvBoundDInstances: kvBoundDInstances,
@@ -830,6 +971,7 @@
     normalizeNetwork: normalizeNetwork,
     weightsBytes: weightsBytes,
     kvPerToken: kvPerToken,
+    kvFixedBytesPerSequence: kvFixedBytesPerSequence,
     kvSize: kvSize,
     evaluateParallel: evaluateParallel,
     enumerateParallelConfigs: enumerateParallelConfigs,

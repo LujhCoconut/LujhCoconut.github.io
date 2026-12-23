@@ -48,6 +48,10 @@
       moe: $('isMoe').checked,
       extraKvBytes: Math.max(0, num('extraKvBytes', 0)),
       kvOverrideBytes: Math.max(0, num('kvOverrideBytes', 0)),
+      kvFixedBytes: Math.max(0, num('kvFixedBytes', 0)),
+      kvFixedReplicationFactor: Math.max(0, num('kvFixedReplicationFactor', 0)),
+      kvWindowLayers: Math.max(0, Math.floor(num('kvWindowLayers', 0))),
+      kvWindowTokens: Math.max(0, Math.floor(num('kvWindowTokens', 0))),
       kvTokensPerSequence: Math.max(1, Math.floor(num('kvTokens', 32768))),
       kvSequences: Math.max(1, Math.floor(num('kvSequences', 1)))
     };
@@ -138,13 +142,16 @@
 
   function renderKV(kv, model, workload) {
     const averageTokens = workload.inputTokens + workload.outputTokens;
-    const perRequest = kv.perTokenBytes * averageTokens;
-    const maxContextRequest = kv.perTokenBytes * model.maxContext;
+    const perRequest = kv.perTokenBytes * averageTokens + kv.fixedBytesPerSequence;
+    const maxContextRequest = kv.perTokenBytes * model.maxContext + kv.fixedBytesPerSequence;
     const overheadFactor = 1 + workload.kvOverheadPct / 100;
     const plannedTotal = kv.totalBytes * overheadFactor;
     $('kvResult').innerHTML =
-      '<div class="metric-grid kv-grid">' +
+      '<div class="metric-grid ' + (kv.fixedBytesPerSequence > 0 ? 'four' : 'kv-grid') + '">' +
         '<div class="metric"><span class="metric-label">KV / token</span><strong>' + esc(P.formatBytes(kv.perTokenBytes)) + '</strong></div>' +
+        (kv.fixedBytesPerSequence > 0
+          ? '<div class="metric"><span class="metric-label">固定状态/窗口 / 序列</span><strong>' + esc(P.formatBytes(kv.fixedBytesPerSequence)) + '</strong></div>'
+          : '') +
         '<div class="metric"><span class="metric-label">KV / 序列（' + esc(kv.tokensPerSequence.toLocaleString('en-US')) + ' tokens）</span><strong>' + esc(P.formatBytes(kv.perSequenceBytes)) + '</strong></div>' +
         '<div class="metric"><span class="metric-label">总逻辑 KV（' + esc(kv.sequences.toLocaleString('en-US')) + ' 条序列）</span><strong>' + esc(P.formatBytes(kv.totalBytes)) + '</strong></div>' +
         '<div class="metric"><span class="metric-label">含分页开销（+' + esc(workload.kvOverheadPct) + '%）</span><strong>' + esc(P.formatBytes(plannedTotal)) + '</strong></div>' +
@@ -154,6 +161,7 @@
       '<p class="formula"><span class="formula-label">公式</span><code>' + esc(kv.formula) + '</code></p>' +
       '<p class="hint">逻辑 payload，不含权重、allocator/page padding、临时运行时 buffer；含开销列按上方“KV 分页/碎片开销”放大。' +
       (model.architecture === 'mla' ? ' MLA 使用压缩的 KV latent（kv_lora_rank + qk_rope_head_dim），不要套 GQA 的 2 × KV heads 公式。' : '') +
+      (kv.fixedBytesPerSequence > 0 ? ' 模型还有固定每序列状态/滑窗，已计入 KV/序列、总 KV 与平均请求，但不能按 token 线性外推。' : '') +
       '</p>';
   }
 
@@ -202,6 +210,9 @@
         '<span class="badge badge-neutral">每请求 KV 复制因子 ' + esc(selected.kvReplicationFactor.toFixed(2)) + '</span>' +
         '<span class="badge badge-neutral">max_num_seqs ' + esc(seqCap) + '</span>' +
         '<span class="badge badge-neutral">KV 分页开销 ' + esc(selected.kvOverheadPct) + '%</span>' +
+        (selected.kvFixedBytesPerSequence > 0
+          ? '<span class="badge badge-neutral">固定状态/窗口 ' + esc(P.formatBytes(selected.kvFixedBytesPerSequence)) + ' / 序列（复制 ×' + esc(selected.fixedKvReplicationFactor.toFixed(2)) + '）</span>'
+          : '') +
       '</div>' +
       '<div class="metric-grid four">' +
         '<div class="metric"><span class="metric-label">实例 GPU</span><strong>' + selected.gpusPerInstance + '</strong></div>' +
@@ -449,9 +460,14 @@
     $('isMoe').checked = Boolean(preset.moe);
     setValue('kvTokens', Math.min(32768, preset.maxContext));
     setValue('kvSequences', 1);
-    setValue('extraKvBytes', 0);
-    setValue('kvOverrideBytes', 0);
-    $('configStatus').innerHTML = '<span class="status-ok">已加载预设：' + esc(preset.label) + '</span>';
+    setValue('extraKvBytes', preset.extraKvBytes || 0);
+    setValue('kvOverrideBytes', preset.kvOverrideBytes || 0);
+    setValue('kvFixedBytes', preset.kvFixedBytes || 0);
+    setValue('kvFixedReplicationFactor', preset.kvFixedReplicationFactor || 0);
+    setValue('kvWindowLayers', preset.kvWindowLayers || 0);
+    setValue('kvWindowTokens', preset.kvWindowTokens || 0);
+    $('configStatus').innerHTML = '<span class="status-ok">已加载预设：' + esc(preset.label) + '</span>' +
+      (preset.note ? '<div class="status-warn">' + esc(preset.note) + '</div>' : '');
     syncArchFields();
     refresh();
   }
@@ -480,6 +496,10 @@
         setValue('kvSequences', 1);
         setValue('extraKvBytes', 0);
         setValue('kvOverrideBytes', 0);
+        setValue('kvFixedBytes', 0);
+        setValue('kvFixedReplicationFactor', 0);
+        setValue('kvWindowLayers', 0);
+        setValue('kvWindowTokens', 0);
         $('preset').value = 'custom';
         $('configStatus').innerHTML =
           '<span class="status-ok">已解析 config.json：' + esc(parsed.name) + '</span>' +
@@ -513,6 +533,12 @@
     setValue('prefillThroughput', 20000);
     setValue('decodeThroughput', 2000);
     setValue('headroomPct', 20);
+    setValue('extraKvBytes', 0);
+    setValue('kvOverrideBytes', 0);
+    setValue('kvFixedBytes', 0);
+    setValue('kvFixedReplicationFactor', 0);
+    setValue('kvWindowLayers', 0);
+    setValue('kvWindowTokens', 0);
     setValue('networkBandwidthGBps', 50);
     setValue('kvOverheadPct', 10);
     setValue('ttftMs', 600);

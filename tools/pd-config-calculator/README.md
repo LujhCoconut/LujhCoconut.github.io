@@ -10,6 +10,7 @@
 6. **Little's Law**：从 R、TTFT、TPOT 估算在途请求、解码并发和 KV 需求；
 7. **网络 / NIC / NUMA**：RDMA 网卡带宽、节点带宽、PD/Store NIC 隔离、oversubscription、NUMA 跨域惩罚；
 8. **KV Store 放置策略**：随机分配 vs local-first 确定性溢出的默认命中节点数、故障半径和远程流量对比。
+9. 预置 **2026 年新模型**：Kimi-K3.1-Pro（KDA/DSA/MLA）、GLM-5.3、GLM-5.4（API-only 近似）、DeepSeek-V4.1-Flash-1017（shared KV / FP4）。
 
 ## 使用
 
@@ -36,6 +37,19 @@
 - `text_config` 嵌套结构（多模态 checkpoint）。
 
 **`config.json` 通常不包含总参数量**，导入后需要手动填写 `总参数量 (B)`，否则权重显存无法计算。
+
+### 预置的 2026 模型与近似口径
+
+| 预设 | 总参数 | KV 口径 | 说明 |
+| --- | --- | --- | --- |
+| Kimi-K3.1-Pro | 2.8T，104B 激活 | 24 层 gated DSA/MLA + FP8 indexer + 69 层 KDA 固定状态 | KDA state 约 449 MB/序列；按 MXFP4 权重近似 |
+| GLM-5.3 | 753B，约 40B 激活 | 78 层 MLA + 21 层独立 DSA indexer | 57 层共享 indexer 不重复分配；权重按 FP8 |
+| GLM-5.4 | 约 750B，API-only | GLM-5.3 基座 + 28 层循环第二遍的 128-token 局部窗口 | **官方未开放权重/config，预设为近似** |
+| DeepSeek-V4.1-Flash-1017 | 552B MoE | 4 个共享 KV source layer，压缩比 2/2/2/1，FP4 group-16 + MXFP4 indexer，约 890 B/token | 默认不含 SWA cache；使用 KV 直接 override，改精度/SWA 时需手动调整 |
+
+这些新模型的公开权重/配置来自 Hugging Face 模型卡和 KVCache.AI 的 2026 模型目录；GLM-5.4 目前只有 API，没有任何公开权重或 config，因此它只能作为数量级估算，不能当作官方部署参数。相关来源见文末。
+
+Kimi-K3.1-Pro、GLM-5.3 和 DeepSeek-V4.1-Flash-1017 在 32K tokens、单副本、各自默认精度下的 KV payload 已与 KVCache.AI Calculator 对齐（Kimi 的 KDA 固定状态、GLM 的 21 层独立 indexer、DeepSeek 的 shared KV source 均已纳入）。
 
 ## 计算口径
 
@@ -68,6 +82,30 @@ KV/token = 全注意力层数 × (kv_lora_rank + qk_rope_head_dim) × KV 精度�
 ```
 
 逻辑 payload 口径参考 KVCache.AI 的 KV Cache Size Calculator：**不含模型权重、分页/块分配 padding 和临时运行时 buffer**。本工具额外提供 `KV 分页/碎片开销 (%)`，用于把逻辑 KV 转成规划 KV。
+
+### 固定每序列状态 / 混合注意力窗口
+
+部分新模型不是简单的“KV 随 token 线性增长”：
+
+- Kimi K3.1 的 KDA 线性注意力有固定每序列状态（约 449 MB/序列），不随上下文长度增长；
+- GLM-5.4 的 loop 第二遍只增加 128-token 局部滑窗，而不是第二份完整上下文 KV；
+- DSA/MLA 的 indexer cache 可以作为额外 per-token bytes 近似。
+
+高级区新增：
+
+```text
+固定状态 bytes / 序列     # 例如 KDA state
+固定状态复制因子          # 0 = 跟随 KV 复制因子；KDA = 1
+固定窗口层数 / tokens     # 例如 GLM-5.4 的 28 × 128
+```
+
+计算并发时，每个请求占用：
+
+```text
+每请求 KV = per-token KV × 上下文 tokens + 固定状态/窗口 bytes × 固定复制因子
+```
+
+固定状态会让“并发 × 上下文长度”的关系变成非线性；预设自动填充这些字段，导入自定义 config 时需要手动补充。
 
 #### KV 复制
 
@@ -180,6 +218,8 @@ local-first 确定性溢出：
 - 工具不估算模型计算吞吐；`C_P`、`C_D` 必须实测；
 - 不模拟 batch 调度、prefix cache 命中率、MoE all-to-all、EPLB、KV 分页分配器、真实请求队列；
 - 对 MLA/MoE/wide-EP 的 TP/PP 切分和 KV 复制仅为容量近似，需要手动覆盖时请明确使用高级字段；
+- 2026 新模型预设不是完整的官方 serving 复现：Kimi K3.1 的 KDA/DSA/MLA 与 TP 复制关系、GLM-5.3 的 DSA indexer 精度、DeepSeek-V4.1 的 shared KV/FP4 精度都需要按实际框架再校准；
+- GLM-5.4 没有公开权重或 config，预设只是“GLM-5.3 基座 + 28×128 loop window”的数量级估算；
 - Network 模型按每节点 NIC 均分给 GPU 估算，NUMA 和 oversubscription 是显式惩罚项，不是完整 IB/RoCE 仿真；
 - Placement 模型是单副本近似，不建模多副本、全局容量和真实写入顺序；
 - 不同 vLLM/SGLang/Mooncake 版本的并行、连接器和异构 TP 支持不同，请结合实际版本确认；
@@ -203,5 +243,6 @@ node tests/calc.test.js
 ## 致谢
 
 - KV cache 口径参考 [KVCache.AI KV Cache Size Calculator](https://kvcache.ai/tools/kv-cache-size-calculator/)；
+- 2026 模型目录、Kimi KDA/DSA/MLA、DeepSeek V4.1 shared KV/FP4 和 GLM-5.4 loop window 的公开实现参考 [KVCache.AI model catalog](https://github.com/kvcache-ai/kvcache-blog/blob/main/data/kv_cache_calculator/models.yaml) 与 [Kimi K3 day-0 支持说明](https://kvcache.ai/blog/kimi-k3-day0-support/)；
 - 网络隔离、local-first KV Store 分配和故障半径思路参考了公开的 Mooncake / HiCache 生产实践讨论；
-- 模型预设值来自公开模型配置/模型卡，具体以实际模型版本为准。
+- 模型预设值来自公开模型配置/模型卡：[Kimi-K3.1-Pro](https://huggingface.co/moonshotai/Kimi-K3.1-Pro)、[GLM-5.3](https://huggingface.co/zai-org/GLM-5.3)、[DeepSeek-V4.1-Flash-1017](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017)、[GLM-5.4 docs](https://docs.z.ai/guides/llm/glm-5.4)，具体以实际模型版本为准。

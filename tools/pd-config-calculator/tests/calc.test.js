@@ -250,6 +250,46 @@ function approx(actual, expected, eps, message) {
   assert.ok(placement.randomDistinct > 62);
 }
 
+// --- new 2026 model presets -------------------------------------------------
+{
+  assert.strictEqual(calc.DTYPE_BYTES.fp4, 0.53125);
+  const kimi = model('kimi_k31_pro');
+  assert.strictEqual(calc.kvPerToken(kimi).bytes, 18912);
+  assert.strictEqual(calc.kvFixedBytesPerSequence(kimi), 449372160);
+  const kimiSize = calc.kvSize(kimi, 32768, 1);
+  assert.strictEqual(kimiSize.fixedBytesPerSequence, 449372160);
+  assert.strictEqual(kimiSize.perSequenceBytes, 18912 * 32768 + 449372160);
+  approx(calc.weightsBytes(kimi) / 1e9, 2800 * 0.53125, 1e-6);
+
+  const glm53 = model('glm53');
+  assert.strictEqual(calc.kvPerToken(glm53).bytes, 95232);
+  assert.strictEqual(calc.kvFixedBytesPerSequence(glm53), 0);
+
+  const glm54 = model('glm54');
+  assert.strictEqual(calc.kvPerToken(glm54).bytes, 95232);
+  assert.strictEqual(calc.kvFixedBytesPerSequence(glm54), 28 * 128 * 576 * 2);
+  const glm54Size = calc.kvSize(glm54, 32768, 1);
+  assert.strictEqual(glm54Size.perSequenceBytes, 95232 * 32768 + 28 * 128 * 576 * 2);
+
+  const ds41 = model('deepseek_v41_flash');
+  assert.strictEqual(calc.kvPerToken(ds41).bytes, 890);
+  assert.strictEqual(calc.kvPerToken(ds41).override, true);
+  assert.strictEqual(calc.kvFixedBytesPerSequence(ds41), 0);
+
+  const hw = {
+    gpuMemGB: 192, gpusPerNode: 16, nodes: 20, utilization: 0.9,
+    overheadGB: 4, maxNumSeqs: 0
+  };
+  const wl = { inputTokens: 2000, outputTokens: 500, requestRate: 1, kvOverheadPct: 10 };
+  const kimiEval = calc.evaluateParallel(kimi, hw, 8, 1, wl);
+  assert.strictEqual(kimiEval.fixedKvReplicationFactor, 1);
+  assert.strictEqual(kimiEval.kvFixedBytesPerSequence, 449372160);
+  assert.ok(kimiEval.kvPerRequestTokenBytes > 0);
+  const glm54Eval = calc.evaluateParallel(glm54, hw, 8, 1, wl);
+  assert.strictEqual(glm54Eval.fixedKvReplicationFactor, 8);
+  assert.strictEqual(glm54Eval.kvFixedBytesPerSequence, 28 * 128 * 576 * 2);
+}
+
 // --- config.json parser -----------------------------------------------------
 {
   const qwen = calc.parseConfigJSON(JSON.stringify({
