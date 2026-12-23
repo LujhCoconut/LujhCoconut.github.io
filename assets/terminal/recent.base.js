@@ -1,5 +1,6 @@
 // The original Recent Update list from the classic homepage, in its original order.
 export const baseRecentUpdates = [
+  ["./tools/pd-config-calculator/", "PD / KV Cache Calculator [tool]"],
   ['./misc/TuxBot_ana.pdf', "TuxBot [SOSP'26]"],
   ['./misc/AgentSight_ana.pdf', 'AgentSight (eunomia-bpf &amp; UCSC) [misc]'],
   ['./misc/AgentCgroup_ana.pdf', 'AgentCgroup (eunomia-bpf &amp; UCSC) [misc]'],

@@ -1,4 +1,4 @@
-import { pages, aliases, fileToPage } from './content.js';
+import { pages, aliases, fileToPage } from './content.js?v=20261223';
 
 const output = document.querySelector('#terminal-output');
 const form = document.querySelector('#terminal-form');

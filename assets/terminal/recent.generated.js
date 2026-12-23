@@ -13,6 +13,10 @@ export const recentUpdates = [
     "Suggestions for Improving the ASPLOS Rapid Review Process"
   ],
   [
+    "./tools/pd-config-calculator/",
+    "PD / KV Cache Calculator [tool]"
+  ],
+  [
     "./misc/TuxBot_ana.pdf",
     "TuxBot [SOSP'26]"
   ],
@@ -155,9 +159,5 @@ export const recentUpdates = [
   [
     "./Zsim/zsim1.html",
     "ZSim Tutorial [摸索版]"
-  ],
-  [
-    "./micro/banshee.html",
-    "Banshee 速通 [MICRO'17]"
   ]
 ];
