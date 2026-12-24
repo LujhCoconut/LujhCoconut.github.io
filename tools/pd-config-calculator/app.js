@@ -253,13 +253,17 @@
     const instanceRatio = p.pInstances === null || p.dInstances === null
       ? '—'
       : 'P ' + p.pInstances + ' : D ' + p.dInstances + '（' + p.pInstancesRatio + '）';
+    const nodeRatio = p.pNodes === null || p.dNodes === null
+      ? '—'
+      : 'P ' + p.pNodes + ' : D ' + p.dNodes + '（' + p.pNodesRatio + '）';
 
     $('pdResult').innerHTML =
       '<div class="ratio-line"><span class="metric-label">P : D 连续需求（未含冗余/取整）</span><strong>' + esc(ratio) + '</strong>' +
         (p.usingExampleThroughput ? ' <span class="badge badge-bad">示例吞吐</span>' : '') + '</div>' +
       '<p class="hint">计算链路：<code>I / C_P</code> = ' + esc(formatNum(p.pRatioPart, 3)) +
         '，<code>O / C_D</code> = ' + esc(formatNum(p.dRatioPart, 3)) +
-        ' → 连续 P:D = ' + esc(ratio) + '。含冗余并逐角色取整后：' + esc(instanceRatio) + '。</p>' +
+        ' → 连续 P:D = ' + esc(ratio) + '。含冗余并逐角色取整后：' + esc(instanceRatio) +
+        '；节点比：' + esc(nodeRatio) + '。</p>' +
       '<p class="hint">C_P 是 P 实例的 input tokens/s，C_D 是 D 实例的 output tokens/s；两者必须来自同一种 TP/PP 配置、目标并发和 SLO 下的实测。' +
       (ready ? '' : ' 当前缺少模型参数量，P:D 配比仍可算，但显存结论不可信。') + '</p>' +
       allocation +
@@ -353,6 +357,9 @@
     const pdBadges = pd
       ? (pd.pInstances !== null && pd.dInstances !== null
           ? '<span class="badge badge-neutral">P 实例 ×' + pd.pInstances + ' / D 实例 ×' + pd.dInstances + '</span>'
+          : '') +
+        (pd.pNodes !== null && pd.dNodes !== null
+          ? '<span class="badge badge-neutral">P 节点 ×' + pd.pNodes + ' / D 节点 ×' + pd.dNodes + '（' + pd.pNodesRatio + '）</span>'
           : '') +
         (pd.usingExampleThroughput ? '<span class="badge badge-bad">P/D 仍用示例吞吐</span>' : '') +
         '<span class="badge badge-neutral">拓扑假设：P/D 同构 TP×PP</span>'

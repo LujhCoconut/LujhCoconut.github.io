@@ -945,6 +945,7 @@
         在默认 I/O=2000/500 下，示例 C_P/C_D=20000/2000 会得到约 <strong>P:D = 3:7</strong>；这是这对示例值的算术结果，不是 Kimi K3 或任何模型的固定配比。
         你实际 Kimi K3 部署的 7:3 对应的 C_P/C_D 与 I/O 必然不同；请填入目标并发和 SLO 下的实测值，改变 TP/PP 后也要重新测。
         例如同样 I/O=4:1 时，P:D≈7:3 需要 C_P/C_D≈1.71，而示例是 10。
+        如果 7:3 是节点数：在 P/D 同构、每节点实例数相同且余量/取整接近时，节点比≈连续需求比；若 P/D 异构或每节点实例数不同，则必须按 P、D 各自的实例 GPU 数换算。
         P/D 若使用不同 TP/PP（大模型常见），本页的 P:D 连续需求和拓扑节点数不能直接当作实际节点比。
       </p>
     </section>
@@ -1163,7 +1164,7 @@
     <p style="max-width:1180px;margin:0 auto;padding:0 24px 40px;color:#b42318">需要启用 JavaScript 才能运行计算器。</p>
   </noscript>
 
-  <script src="calc.js?v=20261223d"></script>
-  <script src="app.js?v=20261223d"></script>
+  <script src="calc.js?v=20261224a"></script>
+  <script src="app.js?v=20261224a"></script>
 </body>
 </html>

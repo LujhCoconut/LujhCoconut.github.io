@@ -582,6 +582,9 @@
     const pNodes = nodesForInstances(pInstances, sel.gpusPerInstance, h.gpusPerNode);
     const dNodes = nodesForInstances(dInstances, sel.gpusPerInstance, h.gpusPerNode);
     const totalNodes = pNodes === null ? null : pNodes + dNodes;
+    const pNodesRatio = pNodes !== null && dNodes !== null && pNodes + dNodes > 0
+      ? ratioText(pNodes, dNodes)
+      : '—';
     const transferBytes = kv.bytes * w.inputTokens + kvFixedBytesPerSequence(m);
     const transferMs = w.networkBandwidthGBps > 0
       ? transferBytes / (w.networkBandwidthGBps * GB) * 1000
@@ -598,7 +601,7 @@
     }
     if (usingExampleThroughput) {
       warnings.push('当前 C_P=20000、C_D=2000 仍是示例占位值；P:D=' + ratio +
-        ' 是这对值的直接结果，不是模型默认配比。Kimi K3 等大模型请填入目标并发/SLO 下的实测吞吐。');
+        ' 是这对值的连续需求比，不是模型默认配比，也不等于最终取整节点比。Kimi K3 等大模型请填入目标并发/SLO 下的实测吞吐。');
     }
     if (pNeeded === null && w.requestRate <= 0 && canRatio) {
       warnings.push('填写平均请求速率后，才会给出实例数和节点数。');
@@ -630,6 +633,7 @@
       pNodes: pNodes,
       dNodes: dNodes,
       totalNodes: totalNodes,
+      pNodesRatio: pNodesRatio,
       transferBytes: transferBytes,
       transferMs: transferMs,
       prefillMs: prefillMs,

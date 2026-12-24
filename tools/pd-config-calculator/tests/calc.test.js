@@ -124,6 +124,7 @@ function approx(actual, expected, eps, message) {
   assert.strictEqual(pd.pNodes, 2);
   assert.strictEqual(pd.dNodes, 3);
   assert.strictEqual(pd.totalNodes, 5);
+  assert.strictEqual(pd.pNodesRatio, '40.0% : 60.0%');
   approx(pd.transferMs, 13.1072, 1e-3, '2k-token KV transfer at 50 GB/s');
   assert.ok(pd.warnings.length >= 0);
 }
